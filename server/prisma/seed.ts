@@ -1,8 +1,5 @@
-import "dotenv/config";
-import { PrismaClient, GameStage, StoreType, OperationType, VisitStatus } from "@prisma/client";
+import { PrismaClient, GameStage, StoreType, OperationType } from "@prisma/client";
 import { calcWac } from "../src/utils/money.js";
-
-const prisma = new PrismaClient();
 
 const INITIAL_BALANCE = 50000n * 100n; // 50 000.00 RUB in kopecks
 
@@ -32,30 +29,33 @@ const customers = [
   { name: "Маша", archetype: "family", avatar: "👩", preferences: { categories: ["Еда", "Молочка", "Сладости"] } },
 ];
 
-export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Моя торговая империя") {
+export async function seedNewGame(
+  db: PrismaClient,
+  name = process.env.DEFAULT_GAME_NAME ?? "Моя торговая империя",
+) {
   // Clean existing data (for reset/seed) in FK-safe order
-  await prisma.$transaction([
-    prisma.automationLog.deleteMany(),
-    prisma.automationRule.deleteMany(),
-    prisma.adaptationLog.deleteMany(),
-    prisma.adaptationParameter.deleteMany(),
-    prisma.customerVisit.deleteMany(),
-    prisma.saleItem.deleteMany(),
-    prisma.purchaseItem.deleteMany(),
-    prisma.ownerWithdrawal.deleteMany(),
-    prisma.expense.deleteMany(),
-    prisma.sale.deleteMany(),
-    prisma.purchase.deleteMany(),
-    prisma.operation.deleteMany(),
-    prisma.inventory.deleteMany(),
-    prisma.gameEvent.deleteMany(),
-    prisma.customer.deleteMany(),
-    prisma.product.deleteMany(),
-    prisma.store.deleteMany(),
-    prisma.game.deleteMany(),
+  await db.$transaction([
+    db.automationLog.deleteMany(),
+    db.automationRule.deleteMany(),
+    db.adaptationLog.deleteMany(),
+    db.adaptationParameter.deleteMany(),
+    db.customerVisit.deleteMany(),
+    db.saleItem.deleteMany(),
+    db.purchaseItem.deleteMany(),
+    db.ownerWithdrawal.deleteMany(),
+    db.expense.deleteMany(),
+    db.sale.deleteMany(),
+    db.purchase.deleteMany(),
+    db.operation.deleteMany(),
+    db.inventory.deleteMany(),
+    db.gameEvent.deleteMany(),
+    db.customer.deleteMany(),
+    db.product.deleteMany(),
+    db.store.deleteMany(),
+    db.game.deleteMany(),
   ]);
 
-  const game = await prisma.game.create({
+  const game = await db.game.create({
     data: {
       name,
       currentStage: GameStage.KIOSK,
@@ -64,7 +64,7 @@ export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Мо�
     },
   });
 
-  const store = await prisma.store.create({
+  const store = await db.store.create({
     data: {
       gameId: game.id,
       name: "Ларёк у метро",
@@ -75,8 +75,7 @@ export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Мо�
     },
   });
 
-  // Opening balance operation (ledger anchor)
-  await prisma.operation.create({
+  await db.operation.create({
     data: {
       gameId: game.id,
       storeId: store.id,
@@ -89,9 +88,8 @@ export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Мо�
     },
   });
 
-  // Products + initial stock
   for (const p of products) {
-    const product = await prisma.product.create({
+    const product = await db.product.create({
       data: {
         name: p.name,
         category: p.category,
@@ -102,7 +100,7 @@ export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Мо�
     });
 
     const avgCost = calcWac(0, 0n, p.initialQty, p.purchasePrice);
-    await prisma.inventory.create({
+    await db.inventory.create({
       data: {
         storeId: store.id,
         productId: product.id,
@@ -111,14 +109,14 @@ export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Мо�
       },
     });
 
-    await prisma.operation.create({
+    await db.operation.create({
       data: {
         gameId: game.id,
         storeId: store.id,
         type: OperationType.INITIAL_STOCK,
         amount: p.purchasePrice * BigInt(p.initialQty),
         balanceBefore: INITIAL_BALANCE,
-        balanceAfter: INITIAL_BALANCE, // initial stock does not deduct balance (starter kit)
+        balanceAfter: INITIAL_BALANCE,
         description: `Начальный остаток: ${p.name} (${p.initialQty} шт.)`,
         metadata: {
           kind: "initial_stock",
@@ -134,12 +132,10 @@ export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Мо�
   }
 
   for (const c of customers) {
-    await prisma.customer.create({
-      data: { gameId: game.id, ...c },
-    });
+    await db.customer.create({ data: { gameId: game.id, ...c } });
   }
 
-  await prisma.gameEvent.create({
+  await db.gameEvent.create({
     data: {
       gameId: game.id,
       storeId: store.id,
@@ -153,17 +149,18 @@ export async function seedNewGame(name = process.env.DEFAULT_GAME_NAME ?? "Мо�
 }
 
 async function main() {
-  const result = await seedNewGame();
-  console.log("Seed completed:", result);
+  const db = new PrismaClient();
+  try {
+    const result = await seedNewGame(db);
+    console.log("Seed completed:", result);
+  } finally {
+    await db.$disconnect();
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main()
-    .catch((e) => {
-      console.error(e);
-      process.exit(1);
-    })
-    .finally(async () => {
-      await prisma.$disconnect();
-    });
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
 }

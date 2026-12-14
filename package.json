@@ -12,6 +12,8 @@
     "dev:server": "npm run dev -w server",
     "dev:client": "npm run dev -w client",
     "build": "npm run build -w shared && npm run build -w server && npm run build -w client",
+    "build:vercel": "npm run prisma:generate -w server && npm run build -w shared && npm run build -w client",
+    "postinstall": "npm run prisma:generate -w server",
     "test": "npm run test -w server",
     "test:unit": "npm run test -w server",
     "test:e2e": "npm run test:e2e -w client",
@@ -24,5 +26,8 @@
   },
   "devDependencies": {
     "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

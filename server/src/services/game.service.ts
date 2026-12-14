@@ -14,7 +14,7 @@ export async function getCurrentGame() {
 }
 
 export async function resetGame(name?: string) {
-  const result = await seedNewGame(name);
+  const result = await seedNewGame(prisma, name);
   return getCurrentGameById(result.gameId);
 }
 
