@@ -1,16 +1,28 @@
 {
-  "version": 2,
-  "installCommand": "npm install",
-  "buildCommand": "npm run build:vercel",
-  "outputDirectory": "client/dist",
-  "functions": {
-    "api/[...all].ts": {
-      "maxDuration": 30,
-      "includeFiles": "{server/prisma/schema.prisma,server/src/**}"
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "client": {
+      "root": "client",
+      "framework": "vite",
+      "installCommand": "npm install",
+      "buildCommand": "npm run build"
+    },
+    "server": {
+      "root": "server",
+      "framework": "express",
+      "installCommand": "npm install",
+      "buildCommand": "npm run prisma:generate && npm run build",
+      "entrypoint": "src/app.ts"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/[...all]" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    {
+      "source": "/api/(.*)",
+      "destination": { "service": "server" }
+    },
+    {
+      "source": "/(.*)",
+      "destination": { "service": "client" }
+    }
   ]
 }
