@@ -1,0 +1,130 @@
+import { OperationType, Prisma } from "@prisma/client";
+import { prisma } from "../db/prisma.js";
+import { AppError } from "../middleware/error-handler.js";
+import { calcWac, multiplyMoney, parseMoneyToKopecks } from "../utils/money.js";
+import { isIdempotencyConflict } from "../utils/prisma-errors.js";
+
+export interface PurchaseItemInput {
+  productId: string;
+  quantity: number;
+  unitCost?: string | number | bigint;
+}
+
+export interface CreatePurchaseInput {
+  storeId: string;
+  items: PurchaseItemInput[];
+  supplier?: string;
+  idempotencyKey?: string;
+}
+
+async function findExistingByIdempotencyKey(key: string) {
+  return prisma.operation.findUnique({
+    where: { idempotencyKey: key },
+    include: { purchase: { include: { items: { include: { product: true } } } } },
+  });
+}
+
+export async function createPurchase(input: CreatePurchaseInput) {
+  if (!input.storeId || typeof input.storeId !== "string") throw new AppError(400, "VALIDATION_ERROR", "storeId обязателен");
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new AppError(400, "VALIDATION_ERROR", "Нужно указать хотя бы один товар для закупки");
+  }
+  if (input.idempotencyKey !== undefined && (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.trim())) {
+    throw new AppError(400, "VALIDATION_ERROR", "Idempotency-Key не может быть пустым");
+  }
+
+  if (input.idempotencyKey) {
+    const existing = await findExistingByIdempotencyKey(input.idempotencyKey);
+    if (existing) return { operation: existing, purchase: existing.purchase, idempotent: true };
+  }
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const store = await tx.store.findUnique({ where: { id: input.storeId } });
+      if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
+
+      const game = await tx.game.findUnique({ where: { id: store.gameId } });
+      if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
+
+      const prepared: Array<{ productId: string; quantity: number; unitCost: bigint; totalCost: bigint; name: string }> = [];
+
+      for (const item of input.items) {
+        if (!item?.productId || typeof item.productId !== "string") throw new AppError(400, "VALIDATION_ERROR", "productId обязателен");
+        if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+          throw new AppError(400, "VALIDATION_ERROR", "Количество должно быть целым числом больше 0");
+        }
+        const product = await tx.product.findUnique({ where: { id: item.productId } });
+        if (!product || !product.isActive) throw new AppError(404, "PRODUCT_NOT_FOUND", `Товар не найден: ${item.productId}`);
+
+        const unitCost = item.unitCost !== undefined ? parseMoneyToKopecks(item.unitCost) : product.purchasePrice;
+        if (unitCost < 0n) throw new AppError(400, "VALIDATION_ERROR", "Закупочная цена не может быть отрицательной");
+        const totalCost = multiplyMoney(unitCost, item.quantity);
+        prepared.push({ productId: product.id, quantity: item.quantity, unitCost, totalCost, name: product.name });
+      }
+
+      const totalAmount = prepared.reduce((acc, i) => acc + i.totalCost, 0n);
+      if (game.balance < totalAmount) {
+        throw new AppError(400, "INSUFFICIENT_FUNDS", `Недостаточно денег. Нужно ${totalAmount.toString()} коп., доступно ${game.balance.toString()} коп., не хватает ${(totalAmount - game.balance).toString()} коп.`, {
+          required: totalAmount.toString(),
+          available: game.balance.toString(),
+          missing: (totalAmount - game.balance).toString(),
+        });
+      }
+
+      const balanceBefore = game.balance;
+      const balanceAfter = game.balance - totalAmount;
+
+      const operation = await tx.operation.create({
+        data: {
+          gameId: game.id,
+          storeId: store.id,
+          type: OperationType.PURCHASE,
+          amount: totalAmount,
+          balanceBefore,
+          balanceAfter,
+          description: `Закупка: ${prepared.map(i => `${i.name} x${i.quantity}`).join(", ")}`,
+          idempotencyKey: input.idempotencyKey,
+          metadata: { supplier: input.supplier ?? "Основной поставщик", items: prepared.map(i => ({ ...i, unitCost: i.unitCost.toString(), totalCost: i.totalCost.toString() })) },
+        },
+      });
+
+      const purchase = await tx.purchase.create({
+        data: {
+          storeId: store.id,
+          operationId: operation.id,
+          supplier: input.supplier ?? "Основной поставщик",
+          totalAmount,
+          items: {
+            create: prepared.map(i => ({
+              productId: i.productId,
+              quantity: i.quantity,
+              unitCost: i.unitCost,
+              totalCost: i.totalCost,
+            })),
+          },
+        },
+        include: { items: { include: { product: true } } },
+      });
+
+      for (const item of prepared) {
+        const inv = await tx.inventory.findUnique({ where: { storeId_productId: { storeId: store.id, productId: item.productId } } });
+        if (!inv) {
+          await tx.inventory.create({ data: { storeId: store.id, productId: item.productId, quantity: item.quantity, averageCost: item.unitCost } });
+        } else {
+          const newAvg = calcWac(inv.quantity, inv.averageCost, item.quantity, item.unitCost);
+          await tx.inventory.update({ where: { id: inv.id }, data: { quantity: inv.quantity + item.quantity, averageCost: newAvg } });
+        }
+      }
+
+      await tx.game.update({ where: { id: game.id }, data: { balance: balanceAfter } });
+
+      return { operation, purchase, balanceBefore: balanceBefore.toString(), balanceAfter: balanceAfter.toString(), idempotent: false };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (err) {
+    if (input.idempotencyKey && isIdempotencyConflict(err)) {
+      const existing = await findExistingByIdempotencyKey(input.idempotencyKey);
+      if (existing) return { operation: existing, purchase: existing.purchase, idempotent: true };
+    }
+    throw err;
+  }
+}

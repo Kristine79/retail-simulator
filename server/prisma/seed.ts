@@ -1,4 +1,5 @@
 import { PrismaClient, GameStage, StoreType, OperationType } from "@prisma/client";
+import { pathToFileURL } from "node:url";
 import { calcWac } from "../src/utils/money.js";
 
 const INITIAL_BALANCE = 50000n * 100n; // 50 000.00 RUB in kopecks
@@ -158,7 +159,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((e) => {
     console.error(e);
     process.exit(1);

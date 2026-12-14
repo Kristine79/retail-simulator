@@ -1,43 +1,458 @@
-export function App() {
+import { useEffect, useMemo, useState } from "react";
+import { api } from "./services/api";
+import type { CustomerVisit, FinanceSummary, Game, InventoryItem, Operation } from "./types/game";
+import { expenseLabels, formatDate, formatMoney, opTypeLabels, toKopecks } from "./utils/format";
+
+type Tab = "shop" | "finance" | "history";
+
+const expenseOptions = [
+  { value: "RENT", label: "Аренда" },
+  { value: "UTILITIES", label: "Коммунальные" },
+  { value: "SALARY", label: "Зарплата" },
+  { value: "TAXES", label: "Налоги" },
+  { value: "MARKETING", label: "Маркетинг" },
+  { value: "OTHER", label: "Другое" },
+];
+
+function StatCard({ label, value, tone = "slate" }: { label: string; value: string; tone?: "slate" | "green" | "amber" | "rose" }) {
+  const tones = {
+    slate: "bg-white border-slate-200",
+    green: "bg-emerald-50 border-emerald-200",
+    amber: "bg-amber-50 border-amber-200",
+    rose: "bg-rose-50 border-rose-200",
+  } as const;
   return (
-    <div className="min-h-screen px-4 py-8 text-ink">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-6 rounded-2xl bg-white/80 p-6 shadow-panel backdrop-blur">
-          <p className="text-sm font-semibold uppercase tracking-wide text-brand-700">Retail Simulator</p>
-          <h1 className="mt-2 text-3xl font-extrabold">От ларька до торговой сети</h1>
-          <p className="mt-2 max-w-2xl text-sm text-slate-600">
-            P0.1: каркас проекта создан (client/server/shared, Prisma schema, Neon config).
-            Следующий шаг — бизнес-логика, API и игровой экран магазина.
-          </p>
+    <div className={`rounded-2xl border p-4 shadow-panel ${tones[tone]}`}>
+      <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="mt-2 text-2xl font-extrabold text-ink">{value}</div>
+    </div>
+  );
+}
+
+export function App() {
+  const [game, setGame] = useState<Game | null>(null);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [visit, setVisit] = useState<CustomerVisit | null>(null);
+  const [visits, setVisits] = useState<CustomerVisit[]>([]);
+  const [finance, setFinance] = useState<FinanceSummary | null>(null);
+  const [operations, setOperations] = useState<Operation[]>([]);
+  const [opTotal, setOpTotal] = useState(0);
+  const [opPage, setOpPage] = useState(1);
+  const [opType, setOpType] = useState("");
+  const [opQuery, setOpQuery] = useState("");
+  const [tab, setTab] = useState<Tab>("shop");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const [buyQty, setBuyQty] = useState<Record<string, number>>({});
+  const [priceEdit, setPriceEdit] = useState<Record<string, string>>({});
+  const [expenseAmount, setExpenseAmount] = useState("100.00");
+  const [expenseCategory, setExpenseCategory] = useState("RENT");
+  const [expenseDesc, setExpenseDesc] = useState("");
+  const [withdrawAmount, setWithdrawAmount] = useState("100.00");
+  const [selectedOp, setSelectedOp] = useState<Operation | null>(null);
+
+  const store = game?.stores?.[0];
+
+  const notify = (kind: "ok" | "err", text: string) => {
+    setNotice({ kind, text });
+    window.setTimeout(() => setNotice(null), 3500);
+  };
+
+  async function loadAll(nextPage = opPage, nextType = opType, nextQuery = opQuery) {
+    const g = (await api.getGame()).game;
+    setGame(g);
+    const storeId = g.stores[0]?.id;
+    if (!storeId) return;
+    const [invRes, fin, opsRes, visitsRes] = await Promise.all([
+      api.getInventory(storeId),
+      api.getFinance(g.id, storeId),
+      api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: 12, type: nextType || undefined, q: nextQuery || undefined }),
+      api.getVisits(storeId),
+    ]);
+    setInventory(invRes.inventory);
+    setFinance(fin);
+    setOperations(opsRes.items);
+    setOpTotal(opsRes.total);
+    setOpPage(opsRes.page);
+    setVisits(visitsRes.visits);
+    const waiting = visitsRes.visits.find(v => v.status === "WAITING") || null;
+    setVisit(waiting);
+  }
+
+  useEffect(() => {
+    (async () => {
+      try { setLoading(true); await loadAll(1, "", ""); }
+      catch (e: any) { notify("err", e.message || "Не удалось загрузить игру"); }
+      finally { setLoading(false); }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const act = async (fn: () => Promise<void>) => {
+    try { setBusy(true); await fn(); } catch (e: any) { notify("err", e.message || "Ошибка"); } finally { setBusy(false); }
+  };
+
+  const refresh = async () => { try { await loadAll(); } catch (e: any) { notify("err", e.message); } };
+
+  const handleNextCustomer = () => act(async () => {
+    if (!store) return;
+    const res = await api.nextCustomer(store.id);
+    setVisit(res.visit);
+    await loadAll();
+    notify("ok", `Покупатель подошёл: ${res.visit.customer.name} хочет ${res.visit.product.name} x${res.visit.requestedQty}`);
+  });
+
+  const handleServe = () => act(async () => {
+    if (!store || !visit) return;
+    const res = await api.sell({ storeId: store.id, productId: visit.productId, quantity: visit.requestedQty, allowPartial: true, customerVisitId: visit.id });
+    await loadAll();
+    if (res.sale && res.unmetDemand) notify("ok", `Частично обслужено: продано ${res.unmetDemand.servedQty}, не хватило ${res.unmetDemand.unmetQty} (упущенный спрос зафиксирован)`);
+    else if (res.sale) notify("ok", `Продажа проведена: ${visit.product.name} x${res.sale.items[0].quantity}`);
+    else notify("err", `Покупатель ушёл: ${visit.product.name} нет в наличии (упущенный спрос зафиксирован)`);
+  });
+
+  const handlePurchase = (productId: string) => act(async () => {
+    if (!store) return;
+    const qty = Math.max(1, Number(buyQty[productId] || 1));
+    const res = await api.purchase({ storeId: store.id, items: [{ productId, quantity: qty }] });
+    await loadAll();
+    notify("ok", `Закупка проведена. Списано ${formatMoney(res.operation.amount)}`);
+  });
+
+  const handlePriceSave = (productId: string) => act(async () => {
+    const raw = priceEdit[productId];
+    if (!raw) return;
+    await api.updateProductPrice(productId, toKopecks(raw));
+    await loadAll();
+    notify("ok", "Цена обновлена");
+  });
+
+  const handleExpense = () => act(async () => {
+    if (!store) return;
+    const amount = toKopecks(expenseAmount);
+    await api.addExpense({ storeId: store.id, category: expenseCategory, amount, description: expenseDesc || undefined });
+    setExpenseDesc("");
+    await loadAll();
+    notify("ok", "Операционный расход записан");
+  });
+
+  const handleWithdraw = () => act(async () => {
+    if (!store) return;
+    const amount = toKopecks(withdrawAmount);
+    await api.withdraw({ storeId: store.id, amount, description: "Личное изъятие владельца" });
+    await loadAll();
+    notify("ok", "Личное изъятие выполнено");
+  });
+
+  const currentInvForVisit = useMemo(() => inventory.find(i => i.productId === visit?.productId), [inventory, visit]);
+  const availableForVisit = currentInvForVisit?.quantity ?? 0;
+
+  const applyHistoryFilter = () => act(async () => { await loadAll(1, opType, opQuery); });
+
+  if (loading) return <div className="p-8 text-slate-600">Загрузка игры...</div>;
+  if (!game || !store) return <div className="p-8 text-rose-700">Игра не найдена. Проверьте backend/API.</div>;
+
+  return (
+    <div className="min-h-screen px-4 py-6 text-ink">
+      <div className="mx-auto max-w-7xl space-y-5">
+        <header className="rounded-3xl bg-white/85 p-5 shadow-panel backdrop-blur">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-brand-700">Retail Simulator • Этап: Ларёк</p>
+              <h1 className="mt-1 text-3xl font-extrabold">{store.name}</h1>
+              <p className="mt-1 text-sm text-slate-600">Управляй магазином: обслуживай покупателей, закупай товары, следи за деньгами.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(["shop","finance","history"] as Tab[]).map(t => (
+                <button key={t} onClick={() => { setTab(t); if (t!=="shop") refresh(); }} className={`rounded-xl px-4 py-2 text-sm font-semibold ${tab===t?"bg-brand-600 text-white":"bg-slate-100 text-slate-700"}`}>
+                  {t==="shop"?"Магазин":t==="finance"?"Финансы":"История"}
+                </button>
+              ))}
+              <button onClick={refresh} disabled={busy} className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50">Обновить</button>
+              <button onClick={() => act(async () => { if (!confirm("Начать новую игру? Текущий прогресс будет сброшен.")) return; await api.resetGame(); await loadAll(1,"","" ); notify("ok","Новая игра создана"); })} disabled={busy} className="rounded-xl bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 disabled:opacity-50">Новая игра</button>
+            </div>
+          </div>
+          {notice && <div className={`mt-4 rounded-xl px-4 py-3 text-sm ${notice.kind==="ok"?"bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200":"bg-rose-50 text-rose-800 ring-1 ring-rose-200"}`}>{notice.text}</div>}
         </header>
 
-        <div className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-2xl bg-white p-5 shadow-panel">
-            <div className="text-sm text-slate-500">Этап</div>
-            <div className="mt-2 text-2xl font-bold">Ларёк</div>
-            <div className="mt-3 text-sm text-slate-600">Стартовый этап игры</div>
-          </div>
-          <div className="rounded-2xl bg-white p-5 shadow-panel">
-            <div className="text-sm text-slate-500">Баланс</div>
-            <div className="mt-2 text-2xl font-bold">—</div>
-            <div className="mt-3 text-sm text-slate-600">Подключится к API</div>
-          </div>
-          <div className="rounded-2xl bg-white p-5 shadow-panel">
-            <div className="text-sm text-slate-500">Покупатели</div>
-            <div className="mt-2 text-2xl font-bold">—</div>
-            <div className="mt-3 text-sm text-slate-600">Игровая сцена в P0.4</div>
-          </div>
-        </div>
+        <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+          <StatCard label="Баланс" value={formatMoney(game.balance)} tone="green" />
+          <StatCard label="Выручка" value={formatMoney(finance?.metrics.revenue ?? "0")} />
+          <StatCard label="Валовая прибыль" value={formatMoney(finance?.metrics.grossProfit ?? "0")} tone="amber" />
+          <StatCard label="Чистая прибыль" value={formatMoney(finance?.metrics.netProfit ?? "0")} tone={BigInt(finance?.metrics.netProfit ?? "0") < 0n ? "rose" : "green"} />
+          <StatCard label="Товаров на полке" value={String(inventory.reduce((a,i)=>a+i.quantity,0))} />
+        </section>
 
-        <div className="mt-6 rounded-2xl border border-dashed border-brand-500/30 bg-brand-50/60 p-6">
-          <h2 className="text-lg font-bold">Что уже подготовлено</h2>
-          <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-slate-700">
-            <li>Монорепо: <code>client/</code>, <code>server/</code>, <code>shared/</code>, <code>tests/</code>, <code>docs/ai-history/</code></li>
-            <li>Prisma-схема под Neon PostgreSQL (BigInt копейки, операции, покупатели, расходы, адаптация, автоматизация)</li>
-            <li>Seed начальной игры (ларёк, стартовый капитал, товары, начальные остатки, покупатели)</li>
-            <li>Базовый Express API + заготовка под Vercel handler</li>
-          </ul>
-        </div>
+        {tab === "shop" && (
+          <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
+            <section className="rounded-3xl bg-white p-5 shadow-panel">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-extrabold">Игровая сцена</h2>
+                  <p className="text-sm text-slate-500">Ларёк, полки и очередь покупателей</p>
+                </div>
+                <button onClick={handleNextCustomer} disabled={busy} className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-bold text-white hover:bg-amber-600 disabled:opacity-50">Следующий покупатель</button>
+              </div>
+
+              <div className="mt-4 rounded-2xl border border-amber-200 bg-gradient-to-b from-amber-50 to-orange-50 p-4">
+                <div className="rounded-2xl bg-white/80 p-4 ring-1 ring-amber-100">
+                  <div className="flex items-center justify-between">
+                    <div className="text-sm font-bold text-amber-900">🏪 {store.name}</div>
+                    <div className="text-xs text-slate-500">Касса: {formatMoney(game.balance)}</div>
+                  </div>
+
+                  <div className="mt-4 grid gap-4 lg:grid-cols-[0.9fr_1.1fr]">
+                    <div className="rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-200">
+                      <div className="text-xs font-bold uppercase tracking-wide text-slate-500">Покупатель</div>
+                      {visit ? (
+                        <div className="mt-3">
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-3xl shadow-sm ring-1 ring-slate-200">{visit.customer.avatar || "🙂"}</div>
+                            <div>
+                              <div className="font-bold">{visit.customer.name}</div>
+                              <div className="text-sm text-slate-600">Хочет: <span className="font-semibold text-ink">{visit.product.name}</span> × {visit.requestedQty}</div>
+                            </div>
+                          </div>
+                          <div className="mt-3 rounded-xl bg-white p-3 text-sm ring-1 ring-slate-200">
+                            <div>На полке: <span className={`font-bold ${availableForVisit <= 0 ? "text-rose-600" : availableForVisit < visit.requestedQty ? "text-amber-600" : "text-emerald-700"}`}>{availableForVisit} шт.</span></div>
+                            <div className="text-slate-500">Цена: {formatMoney(visit.product.sellingPrice)} / шт.</div>
+                            {availableForVisit < visit.requestedQty && availableForVisit > 0 && <div className="mt-1 text-amber-700">Можно обслужить частично: {availableForVisit} из {visit.requestedQty}.</div>}
+                            {availableForVisit <= 0 && <div className="mt-1 text-rose-700">Товара нет — покупатель уйдёт, спрос будет зафиксирован.</div>}
+                          </div>
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <button onClick={handleServe} disabled={busy} className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50">Обслужить</button>
+                            <button onClick={handleNextCustomer} disabled={busy} className="rounded-xl bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50">Пропустить / следующий</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-3 rounded-xl bg-white p-4 text-sm text-slate-600 ring-1 ring-slate-200">
+                          У прилавка пока никого. Нажмите «Следующий покупатель».
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-200">
+                      <div className="text-xs font-bold uppercase tracking-wide text-slate-500">Полка товаров</div>
+                      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                        {inventory.map(item => (
+                          <div key={item.id} className={`rounded-xl border p-3 text-sm ${item.quantity <= 0 ? "border-rose-200 bg-rose-50" : item.quantity <= 3 ? "border-amber-200 bg-amber-50" : "border-slate-200 bg-white"}`}>
+                            <div className="font-semibold leading-tight">{item.product.name}</div>
+                            <div className="mt-1 text-xs text-slate-500">{formatMoney(item.product.sellingPrice)}</div>
+                            <div className={`mt-2 text-lg font-extrabold ${item.quantity<=0?"text-rose-600":item.quantity<=3?"text-amber-700":"text-emerald-700"}`}>{item.quantity} шт.</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-5">
+                <h3 className="text-lg font-bold">Ассортимент и управление</h3>
+                <div className="mt-3 overflow-x-auto">
+                  <table className="min-w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-left text-slate-500">
+                        <th className="py-2 pr-3">Товар</th>
+                        <th className="py-2 pr-3">Остаток</th>
+                        <th className="py-2 pr-3">Закупка</th>
+                        <th className="py-2 pr-3">Цена продажи</th>
+                        <th className="py-2 pr-3">Закупить</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inventory.map(item => (
+                        <tr key={item.id} className="border-b border-slate-100 align-middle">
+                          <td className="py-3 pr-3">
+                            <div className="font-semibold">{item.product.name}</div>
+                            <div className="text-xs text-slate-500">{item.product.category}</div>
+                          </td>
+                          <td className={`py-3 pr-3 font-bold ${item.quantity<=0?"text-rose-600":item.quantity<=3?"text-amber-700":"text-slate-800"}`}>{item.quantity}</td>
+                          <td className="py-3 pr-3">{formatMoney(item.product.purchasePrice)}</td>
+                          <td className="py-3 pr-3">
+                            <div className="flex items-center gap-2">
+                              <input className="w-24 rounded-lg border border-slate-200 px-2 py-1" value={priceEdit[item.productId] ?? (Number(item.product.sellingPrice)/100).toFixed(2)} onChange={e=>setPriceEdit(p=>({...p,[item.productId]:e.target.value}))} />
+                              <button onClick={()=>handlePriceSave(item.productId)} disabled={busy} className="rounded-lg bg-slate-100 px-2 py-1 text-xs font-semibold hover:bg-slate-200">OK</button>
+                            </div>
+                          </td>
+                          <td className="py-3 pr-3">
+                            <div className="flex items-center gap-2">
+                              <input type="number" min={1} className="w-20 rounded-lg border border-slate-200 px-2 py-1" value={buyQty[item.productId] ?? 5} onChange={e=>setBuyQty(p=>({...p,[item.productId]:Number(e.target.value)}))} />
+                              <button onClick={()=>handlePurchase(item.productId)} disabled={busy} className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-brand-700 disabled:opacity-50">Закупить</button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <div className="space-y-5">
+              <section className="rounded-3xl bg-white p-5 shadow-panel">
+                <h2 className="text-lg font-extrabold">Операционные расходы</h2>
+                <p className="text-sm text-slate-500">Расходы уменьшают баланс и учитываются в прибыли отдельно.</p>
+                <div className="mt-3 grid gap-3">
+                  <select className="rounded-xl border border-slate-200 px-3 py-2" value={expenseCategory} onChange={e=>setExpenseCategory(e.target.value)}>
+                    {expenseOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                  <input className="rounded-xl border border-slate-200 px-3 py-2" value={expenseAmount} onChange={e=>setExpenseAmount(e.target.value)} placeholder="Сумма, ₽" />
+                  <input className="rounded-xl border border-slate-200 px-3 py-2" value={expenseDesc} onChange={e=>setExpenseDesc(e.target.value)} placeholder="Комментарий (необязательно)" />
+                  <button onClick={handleExpense} disabled={busy} className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-50">Добавить расход</button>
+                </div>
+              </section>
+
+              <section className="rounded-3xl bg-white p-5 shadow-panel">
+                <h2 className="text-lg font-extrabold">Личное изъятие</h2>
+                <p className="text-sm text-slate-500">Деньги уходят владельцу. Баланс уменьшается, прибыль не меняется.</p>
+                <div className="mt-3 flex gap-2">
+                  <input className="flex-1 rounded-xl border border-slate-200 px-3 py-2" value={withdrawAmount} onChange={e=>setWithdrawAmount(e.target.value)} placeholder="Сумма, ₽" />
+                  <button onClick={handleWithdraw} disabled={busy} className="rounded-xl bg-slate-800 px-4 py-2 text-sm font-bold text-white hover:bg-slate-900 disabled:opacity-50">Забрать</button>
+                </div>
+              </section>
+
+              <section className="rounded-3xl bg-white p-5 shadow-panel">
+                <h2 className="text-lg font-extrabold">Последние события</h2>
+                <div className="mt-3 space-y-2">
+                  {visits.slice(0,5).map(v => (
+                    <div key={v.id} className="rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200">
+                      <div className="font-medium">{v.customer.avatar} {v.customer.name} — {v.product.name} ×{v.requestedQty}</div>
+                      <div className="text-xs text-slate-500">{v.status === "WAITING" ? "Ожидает" : v.status === "SERVED" ? "Обслужен" : v.status === "PARTIALLY_SERVED" ? "Частично обслужен" : "Ушёл (нет товара)"} • {formatDate(v.createdAt)}</div>
+                    </div>
+                  ))}
+                  {visits.length === 0 && <div className="text-sm text-slate-500">Пока нет визитов.</div>}
+                </div>
+              </section>
+            </div>
+          </div>
+        )}
+
+        {tab === "finance" && finance && (
+          <div className="grid gap-5 xl:grid-cols-2">
+            <section className="rounded-3xl bg-white p-5 shadow-panel">
+              <h2 className="text-xl font-extrabold">Финансовая сводка</h2>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                {[
+                  ["Текущий баланс", finance.metrics.currentBalance],
+                  ["Начальный баланс", finance.metrics.initialBalance],
+                  ["Выручка", finance.metrics.revenue],
+                  ["Себестоимость продаж (COGS)", finance.metrics.cogs],
+                  ["Валовая прибыль", finance.metrics.grossProfit],
+                  ["Операционные расходы", finance.metrics.operatingExpenses],
+                  ["Чистая прибыль", finance.metrics.netProfit],
+                  ["Закупки (денежный отток)", finance.metrics.purchasesTotal],
+                  ["Личные изъятия", finance.metrics.withdrawalsTotal],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
+                    <div className="text-xs text-slate-500">{label}</div>
+                    <div className="mt-1 text-lg font-bold">{formatMoney(value as string)}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="rounded-3xl bg-white p-5 shadow-panel">
+              <h2 className="text-xl font-extrabold">Сверка (ledger)</h2>
+              <p className="mt-1 text-sm text-slate-500">{finance.reconciliation.formula}</p>
+              <div className="mt-4 space-y-2 text-sm">
+                {[
+                  ["Начальный баланс", finance.reconciliation.openingBalance, "+"],
+                  ["Продажи", finance.reconciliation.ledgerRevenue, "+"],
+                  ["Закупки", finance.reconciliation.ledgerPurchases, "-"],
+                  ["Операционные расходы", finance.reconciliation.ledgerExpenses, "-"],
+                  ["Личные изъятия", finance.reconciliation.ledgerWithdrawals, "-"],
+                ].map(([label, value, sign]) => (
+                  <div key={label} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
+                    <span>{sign} {label}</span>
+                    <span className="font-semibold">{formatMoney(value as string)}</span>
+                  </div>
+                ))}
+                <div className="border-t border-slate-200 pt-2" />
+                <div className="flex items-center justify-between px-3 py-2 font-bold">
+                  <span>Ожидаемый баланс</span><span>{formatMoney(finance.reconciliation.expectedBalance)}</span>
+                </div>
+                <div className="flex items-center justify-between px-3 py-2 font-bold">
+                  <span>Фактический баланс</span><span>{formatMoney(finance.reconciliation.actualBalance)}</span>
+                </div>
+                <div className={`rounded-xl px-3 py-3 font-bold ${finance.reconciliation.matches ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
+                  {finance.reconciliation.matches ? "Сверка сошлась" : "Расхождение! Проверьте операции"}
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {tab === "history" && (
+          <section className="rounded-3xl bg-white p-5 shadow-panel">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+              <div>
+                <h2 className="text-xl font-extrabold">История операций</h2>
+                <p className="text-sm text-slate-500">Всего: {opTotal}. Показаны последние записи с фильтрами.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input className="rounded-xl border border-slate-200 px-3 py-2 text-sm" placeholder="Поиск по описанию" value={opQuery} onChange={e=>setOpQuery(e.target.value)} />
+                <select className="rounded-xl border border-slate-200 px-3 py-2 text-sm" value={opType} onChange={e=>setOpType(e.target.value)}>
+                  <option value="">Все типы</option>
+                  {Object.entries(opTypeLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+                </select>
+                <button onClick={applyHistoryFilter} className="rounded-xl bg-slate-800 px-4 py-2 text-sm font-semibold text-white">Применить</button>
+              </div>
+            </div>
+
+            <div className="mt-4 overflow-x-auto">
+              <table className="min-w-full text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2 pr-3">Время</th>
+                    <th className="py-2 pr-3">Тип</th>
+                    <th className="py-2 pr-3">Описание</th>
+                    <th className="py-2 pr-3">Сумма</th>
+                    <th className="py-2 pr-3">Баланс после</th>
+                    <th className="py-2 pr-3"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {operations.map(op => (
+                    <tr key={op.id} className="border-b border-slate-100">
+                      <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{formatDate(op.createdAt)}</td>
+                      <td className="py-2 pr-3"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold">{opTypeLabels[op.type] || op.type}</span></td>
+                      <td className="py-2 pr-3">{op.description}</td>
+                      <td className="py-2 pr-3 font-semibold">{formatMoney(op.amount)}</td>
+                      <td className="py-2 pr-3">{formatMoney(op.balanceAfter)}</td>
+                      <td className="py-2 pr-3"><button onClick={()=>setSelectedOp(op)} className="text-brand-700 underline">Детали</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mt-4 flex items-center gap-2">
+              <button disabled={opPage<=1 || busy} onClick={()=>act(async()=>{ await loadAll(opPage-1, opType, opQuery); })} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm disabled:opacity-50">Назад</button>
+              <span className="text-sm text-slate-500">Страница {opPage}</span>
+              <button disabled={operations.length < 12 || busy} onClick={()=>act(async()=>{ await loadAll(opPage+1, opType, opQuery); })} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm disabled:opacity-50">Вперёд</button>
+            </div>
+
+            {selectedOp && (
+              <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold">Детали операции</h3>
+                  <button onClick={()=>setSelectedOp(null)} className="text-sm text-slate-500 underline">Закрыть</button>
+                </div>
+                <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
+                  <div><span className="text-slate-500">ID:</span> {selectedOp.id}</div>
+                  <div><span className="text-slate-500">Тип:</span> {opTypeLabels[selectedOp.type] || selectedOp.type}</div>
+                  <div><span className="text-slate-500">Сумма:</span> {formatMoney(selectedOp.amount)}</div>
+                  <div><span className="text-slate-500">Баланс до/после:</span> {formatMoney(selectedOp.balanceBefore)} → {formatMoney(selectedOp.balanceAfter)}</div>
+                  <div className="sm:col-span-2"><span className="text-slate-500">Описание:</span> {selectedOp.description}</div>
+                  {selectedOp.metadata && <pre className="sm:col-span-2 overflow-auto rounded-lg bg-white p-2 text-xs ring-1 ring-slate-200">{JSON.stringify(selectedOp.metadata, null, 2)}</pre>}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

@@ -1,0 +1,48 @@
+import { z } from "zod";
+import { AppError } from "../middleware/error-handler.js";
+
+export function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+  const result = schema.safeParse(body);
+  if (!result.success) {
+    throw new AppError(400, "VALIDATION_ERROR", "Некорректные данные запроса", result.error.flatten());
+  }
+  return result.data;
+}
+
+const moneyString = z.union([z.string().regex(/^\d+$/), z.number().int().nonnegative()]).transform((v) => String(v));
+const positiveMoney = z.union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive()]).transform((v) => String(v));
+
+export const createPurchaseSchema = z.object({
+  storeId: z.string().min(1),
+  supplier: z.string().min(1).optional(),
+  idempotencyKey: z.string().min(1).optional(),
+  items: z.array(z.object({
+    productId: z.string().min(1),
+    quantity: z.number().int().positive(),
+    unitCost: moneyString.optional(),
+  })).min(1),
+});
+
+export const createSaleSchema = z.object({
+  storeId: z.string().min(1),
+  productId: z.string().min(1),
+  quantity: z.number().int().positive(),
+  customerVisitId: z.string().min(1).optional(),
+  allowPartial: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).optional(),
+});
+
+export const createExpenseSchema = z.object({
+  storeId: z.string().min(1).optional(),
+  category: z.enum(["RENT", "UTILITIES", "SALARY", "TAXES", "MARKETING", "OTHER"]),
+  amount: positiveMoney,
+  description: z.string().max(500).optional(),
+  idempotencyKey: z.string().min(1).optional(),
+});
+
+export const createWithdrawalSchema = z.object({
+  storeId: z.string().min(1).optional(),
+  amount: positiveMoney,
+  description: z.string().max(500).optional(),
+  idempotencyKey: z.string().min(1).optional(),
+});

@@ -3,6 +3,16 @@ import express from "express";
 import { installBigIntJsonSerializer } from "./utils/bigint-json.js";
 import { errorHandler } from "./middleware/error-handler.js";
 import { gameRouter } from "./routes/game.js";
+import { storesRouter } from "./routes/stores.js";
+import { productsRouter } from "./routes/products.js";
+import { purchasesRouter } from "./routes/purchases.js";
+import { salesRouter } from "./routes/sales.js";
+import { expensesRouter } from "./routes/expenses.js";
+import { withdrawalsRouter } from "./routes/withdrawals.js";
+import { operationsRouter } from "./routes/operations.js";
+import { financeRouter } from "./routes/finance.js";
+import { customersRouter } from "./routes/customers.js";
+import { listInventory } from "./services/inventory.service.js";
 
 installBigIntJsonSerializer();
 
@@ -16,6 +26,25 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api/game", gameRouter);
+app.use("/api/stores", storesRouter);
+app.use("/api/products", productsRouter);
+app.use("/api/purchases", purchasesRouter);
+app.use("/api/sales", salesRouter);
+app.use("/api/expenses", expensesRouter);
+app.use("/api/withdrawals", withdrawalsRouter);
+app.use("/api/operations", operationsRouter);
+app.use("/api/finance", financeRouter);
+app.use("/api/customers", customersRouter);
+
+// Convenience alias
+app.get("/api/inventory", async (req, res, next) => {
+  try {
+    const storeId = String(req.query.storeId ?? "");
+    if (!storeId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "storeId обязателен" } });
+    const inventory = await listInventory(storeId);
+    res.json({ inventory });
+  } catch (e) { next(e); }
+});
 
 app.use(errorHandler);
 
