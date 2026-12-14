@@ -1,0 +1,399 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum GameStage {
+  KIOSK
+  STORE
+  CHAIN
+}
+
+enum StoreType {
+  KIOSK
+  SHOP
+  BRANCH
+}
+
+enum OperationType {
+  OPENING_BALANCE
+  INITIAL_STOCK
+  PURCHASE
+  SALE
+  OWNER_WITHDRAWAL
+  OPERATING_EXPENSE
+  AUTOMATION_PURCHASE
+  UNMET_DEMAND
+  SYSTEM
+}
+
+enum ExpenseCategory {
+  RENT
+  UTILITIES
+  SALARY
+  TAXES
+  MARKETING
+  OTHER
+}
+
+enum VisitStatus {
+  WAITING
+  SERVED
+  PARTIALLY_SERVED
+  LEFT_UNMET
+}
+
+enum AutomationStatus {
+  SUCCESS
+  FAILED
+  SKIPPED
+}
+
+model Game {
+  id           String    @id @default(cuid())
+  name         String
+  currentStage GameStage @default(KIOSK)
+  // Money in kopecks (BigInt). Balance is denormalized for fast reads but must match ledger.
+  balance      BigInt
+  initialBalance BigInt
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  stores                Store[]
+  operations            Operation[]
+  customers             Customer[]
+  gameEvents            GameEvent[]
+  ownerWithdrawals      OwnerWithdrawal[]
+  adaptationParameters  AdaptationParameter[]
+  adaptationLogs        AdaptationLog[]
+}
+
+model Store {
+  id        String    @id @default(cuid())
+  gameId    String
+  name      String
+  type      StoreType @default(KIOSK)
+  stage     GameStage @default(KIOSK)
+  location  String    @default("Центральная улица")
+  isActive  Boolean   @default(true)
+  capacity  Int       @default(100)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  game               Game                @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  inventory          Inventory[]
+  purchases          Purchase[]
+  sales              Sale[]
+  operations         Operation[]
+  customerVisits     CustomerVisit[]
+  automationRules    AutomationRule[]
+  adaptationParams   AdaptationParameter[]
+  adaptationLogs     AdaptationLog[]
+  gameEvents         GameEvent[]
+  ownerWithdrawals   OwnerWithdrawal[]
+  expenses           Expense[]
+
+  @@index([gameId])
+}
+
+model Product {
+  id            String   @id @default(cuid())
+  name          String
+  category      String
+  description   String   @default("")
+  purchasePrice BigInt   // kopecks
+  sellingPrice  BigInt   // kopecks
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  inventory        Inventory[]
+  purchaseItems    PurchaseItem[]
+  saleItems        SaleItem[]
+  customerVisits   CustomerVisit[]
+  automationRules  AutomationRule[]
+  adaptationParams AdaptationParameter[]
+  adaptationLogs   AdaptationLog[]
+
+  @@index([category])
+}
+
+model Inventory {
+  id          String   @id @default(cuid())
+  storeId     String
+  productId   String
+  quantity    Int      @default(0)
+  averageCost BigInt   @default(0) // kopecks, WAC
+  updatedAt   DateTime @updatedAt
+
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, productId])
+  @@index([storeId])
+  @@index([productId])
+}
+
+model Customer {
+  id          String   @id @default(cuid())
+  gameId      String
+  name        String
+  archetype   String   @default("regular") // student, worker, family, etc.
+  avatar      String   @default("🙂")
+  preferences Json?    // e.g. preferred categories
+  createdAt   DateTime @default(now())
+
+  game   Game            @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  visits CustomerVisit[]
+
+  @@index([gameId])
+}
+
+model CustomerVisit {
+  id                String      @id @default(cuid())
+  storeId           String
+  customerId        String
+  productId         String
+  requestedQty      Int
+  servedQty         Int         @default(0)
+  unmetQty          Int         @default(0)
+  status            VisitStatus @default(WAITING)
+  saleId            String?
+  operationId       String?
+  unmetOperationId  String?
+  note              String      @default("")
+  createdAt         DateTime    @default(now())
+
+  store    Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sale     Sale?    @relation(fields: [saleId], references: [id], onDelete: SetNull)
+
+  @@index([storeId])
+  @@index([customerId])
+  @@index([productId])
+  @@index([createdAt])
+}
+
+model Operation {
+  id            String        @id @default(cuid())
+  gameId        String
+  storeId       String?
+  type          OperationType
+  amount        BigInt        @default(0) // kopecks, positive magnitude; direction by type
+  balanceBefore BigInt
+  balanceAfter  BigInt
+  description   String
+  metadata      Json?
+  idempotencyKey String?      @unique
+  createdAt     DateTime      @default(now())
+
+  game     Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  store    Store?  @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  purchase Purchase?
+  sale     Sale?
+  ownerWithdrawal OwnerWithdrawal?
+  expense  Expense?
+  automationLogs AutomationLog[]
+
+  @@index([gameId])
+  @@index([storeId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model Purchase {
+  id          String   @id @default(cuid())
+  storeId     String
+  operationId String   @unique
+  supplier    String   @default("Основной поставщик")
+  totalAmount BigInt
+  createdAt   DateTime @default(now())
+
+  store     Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  operation Operation      @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  items     PurchaseItem[]
+
+  @@index([storeId])
+  @@index([createdAt])
+}
+
+model PurchaseItem {
+  id         String @id @default(cuid())
+  purchaseId String
+  productId  String
+  quantity   Int
+  unitCost   BigInt
+  totalCost  BigInt
+
+  purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseId])
+  @@index([productId])
+}
+
+model Sale {
+  id          String   @id @default(cuid())
+  storeId     String
+  operationId String   @unique
+  customerVisitId String?
+  totalAmount BigInt   // revenue
+  totalCost   BigInt   // COGS
+  createdAt   DateTime @default(now())
+
+  store     Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  operation Operation  @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  items     SaleItem[]
+  visits    CustomerVisit[]
+
+  @@index([storeId])
+  @@index([createdAt])
+}
+
+model SaleItem {
+  id          String @id @default(cuid())
+  saleId      String
+  productId   String
+  quantity    Int
+  unitPrice   BigInt
+  unitCost    BigInt
+  totalAmount BigInt
+  totalCost   BigInt
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([saleId])
+  @@index([productId])
+}
+
+model OwnerWithdrawal {
+  id          String   @id @default(cuid())
+  gameId      String
+  storeId     String?
+  operationId String   @unique
+  amount      BigInt
+  createdAt   DateTime @default(now())
+
+  game      Game      @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  store     Store?    @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  operation Operation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@index([gameId])
+  @@index([storeId])
+}
+
+model Expense {
+  id          String          @id @default(cuid())
+  storeId     String?
+  operationId String          @unique
+  category    ExpenseCategory
+  amount      BigInt
+  description String
+  createdAt   DateTime        @default(now())
+
+  store     Store?    @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  operation Operation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@index([storeId])
+  @@index([category])
+}
+
+model AutomationRule {
+  id           String   @id @default(cuid())
+  storeId      String
+  productId    String
+  isEnabled    Boolean  @default(true)
+  minimumStock Int
+  orderQuantity Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  logs    AutomationLog[]
+
+  @@index([storeId])
+  @@index([productId])
+}
+
+model AutomationLog {
+  id          String           @id @default(cuid())
+  ruleId      String
+  operationId String?
+  status      AutomationStatus
+  message     String
+  metadata    Json?
+  createdAt   DateTime         @default(now())
+
+  rule      AutomationRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  operation Operation?     @relation(fields: [operationId], references: [id], onDelete: SetNull)
+
+  @@index([ruleId])
+  @@index([createdAt])
+}
+
+model AdaptationParameter {
+  id                String   @id @default(cuid())
+  gameId            String
+  storeId           String
+  productId         String
+  demandCoefficient Float    @default(1.0)
+  observationsCount Int      @default(0)
+  baseCoefficient   Float    @default(1.0)
+  updatedAt         DateTime @updatedAt
+
+  game    Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, productId])
+  @@index([gameId])
+  @@index([storeId])
+  @@index([productId])
+}
+
+model AdaptationLog {
+  id                  String   @id @default(cuid())
+  gameId              String
+  storeId             String
+  productId           String
+  previousCoefficient Float
+  newCoefficient      Float
+  reason              String
+  metadata            Json?
+  createdAt           DateTime @default(now())
+
+  game    Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([gameId])
+  @@index([storeId])
+  @@index([productId])
+  @@index([createdAt])
+}
+
+model GameEvent {
+  id          String   @id @default(cuid())
+  gameId      String
+  storeId     String?
+  type        String
+  description String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  game  Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  store Store? @relation(fields: [storeId], references: [id], onDelete: SetNull)
+
+  @@index([gameId])
+  @@index([storeId])
+  @@index([type])
+  @@index([createdAt])
+}
