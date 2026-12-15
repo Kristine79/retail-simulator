@@ -19,7 +19,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   getGame: () => request<{ game: Game }>("/api/game"),
-  resetGame: (name?: string) => request<{ game: Game }>("/api/game/reset", { method: "POST", body: JSON.stringify({ name }) }),
+  resetGame: (gameId: string, name?: string) => request<{ game: Game }>("/api/game/reset", { method: "POST", body: JSON.stringify({ gameId, name }) }),
 
   getProducts: () => request<{ products: Product[] }>("/api/products"),
   updateProductPrice: (id: string, sellingPrice: string) =>

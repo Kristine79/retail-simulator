@@ -1,5 +1,5 @@
 import { prisma } from "../db/prisma.js";
-import { seedNewGame } from "../../prisma/seed.js";
+import { resetGameData } from "../../prisma/seed.js";
 import { AppError } from "../middleware/error-handler.js";
 
 export async function getCurrentGame() {
@@ -13,9 +13,14 @@ export async function getCurrentGame() {
   return game;
 }
 
-export async function resetGame(name?: string) {
-  const result = await seedNewGame(prisma, name);
-  return getCurrentGameById(result.gameId);
+export async function resetGame(gameId: string, name?: string) {
+  if (!gameId || typeof gameId !== "string") {
+    throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен для reset");
+  }
+  const existing = await prisma.game.findUnique({ where: { id: gameId }, select: { id: true } });
+  if (!existing) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
+  await resetGameData(prisma, gameId, name);
+  return getCurrentGameById(gameId);
 }
 
 export async function getCurrentGameById(id: string) {

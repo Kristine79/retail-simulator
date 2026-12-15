@@ -171,7 +171,7 @@ export function App() {
                 </button>
               ))}
               <button onClick={refresh} disabled={busy} className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50">Обновить</button>
-              <button onClick={() => act(async () => { if (!confirm("Начать новую игру? Текущий прогресс будет сброшен.")) return; await api.resetGame(); await loadAll(1,"","" ); notify("ok","Новая игра создана"); })} disabled={busy} className="rounded-xl bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 disabled:opacity-50">Новая игра</button>
+              <button onClick={() => act(async () => { if (!game) return; if (!confirm("Начать новую игру? Текущий прогресс будет сброшен.")) return; await api.resetGame(game.id); await loadAll(1,"","" ); notify("ok","Новая игра создана"); })} disabled={busy} className="rounded-xl bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 disabled:opacity-50">Новая игра</button>
             </div>
           </div>
           {notice && <div className={`mt-4 rounded-xl px-4 py-3 text-sm ${notice.kind==="ok"?"bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200":"bg-rose-50 text-rose-800 ring-1 ring-rose-200"}`}>{notice.text}</div>}

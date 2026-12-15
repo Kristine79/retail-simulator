@@ -14,9 +14,10 @@ gameRouter.get("/", async (_req, res, next) => {
 
 gameRouter.post("/reset", async (req, res, next) => {
   try {
+    const gameId = typeof req.body?.gameId === "string" ? req.body.gameId : "";
     const name = typeof req.body?.name === "string" ? req.body.name : undefined;
-    const game = await resetGame(name);
-    res.status(201).json({ game, message: "Новая игра создана" });
+    const game = await resetGame(gameId, name);
+    res.status(200).json({ game, message: "Игра сброшена" });
   } catch (e) {
     next(e);
   }
