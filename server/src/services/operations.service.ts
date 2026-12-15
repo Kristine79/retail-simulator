@@ -6,6 +6,7 @@ export interface OperationsQuery {
   storeId?: string;
   type?: OperationType;
   productId?: string;
+  gameDay?: number;
   from?: string;
   to?: string;
   q?: string;
@@ -20,6 +21,7 @@ export async function listOperations(gameId: string, query: OperationsQuery) {
 
   if (query.storeId) where.storeId = query.storeId;
   if (query.type) where.type = query.type;
+  if (query.gameDay !== undefined && Number.isInteger(query.gameDay) && query.gameDay >= 0) where.gameDay = query.gameDay;
   if (query.from || query.to) {
     where.createdAt = {};
     if (query.from) where.createdAt.gte = new Date(query.from);

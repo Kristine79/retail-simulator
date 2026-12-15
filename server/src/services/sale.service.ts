@@ -72,6 +72,7 @@ export async function createSale(input: CreateSaleInput) {
           amount: multiplyMoney(product.sellingPrice, input.quantity),
           balanceBefore: game.balance,
           balanceAfter: game.balance,
+          gameDay: game.currentDay,
           description: `Упущенный спрос: ${product.name} x${input.quantity} (нет в наличии)`,
           idempotencyKey: input.idempotencyKey,
           metadata: { productId: product.id, productName: product.name, requestedQty: input.quantity, servedQty: 0, unmetQty: input.quantity, reason: "out_of_stock" },
@@ -115,6 +116,7 @@ export async function createSale(input: CreateSaleInput) {
         amount: totalAmount,
         balanceBefore,
         balanceAfter,
+        gameDay: game.currentDay,
         description: `Продажа: ${product.name} x${soldQty}` + (unmetQty > 0 ? ` (не удовлетворено: ${unmetQty})` : ""),
         idempotencyKey: input.idempotencyKey,
         metadata: {
@@ -171,6 +173,7 @@ export async function createSale(input: CreateSaleInput) {
           amount: multiplyMoney(product.sellingPrice, unmetQty),
           balanceBefore: balanceAfter,
           balanceAfter: balanceAfter,
+          gameDay: game.currentDay,
           description: `Упущенный спрос: ${product.name} x${unmetQty} (не хватило остатка)`,
           metadata: { productId: product.id, productName: product.name, requestedQty: input.quantity, servedQty: soldQty, unmetQty, reason: "partial_stock", saleOperationId: operation.id },
         },

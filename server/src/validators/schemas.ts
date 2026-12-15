@@ -33,6 +33,7 @@ export const createSaleSchema = z.object({
 });
 
 export const createExpenseSchema = z.object({
+  gameId: z.string().min(1).optional(),
   storeId: z.string().min(1).optional(),
   category: z.enum(["RENT", "UTILITIES", "SALARY", "TAXES", "MARKETING", "OTHER"]),
   amount: positiveMoney,
@@ -41,6 +42,7 @@ export const createExpenseSchema = z.object({
 });
 
 export const createWithdrawalSchema = z.object({
+  gameId: z.string().min(1).optional(),
   storeId: z.string().min(1).optional(),
   amount: positiveMoney,
   description: z.string().max(500).optional(),

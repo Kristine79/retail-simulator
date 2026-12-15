@@ -12,6 +12,7 @@ export interface Game {
   id: string;
   name: string;
   currentStage: string;
+  currentDay: number;
   balance: Money;
   initialBalance: Money;
   stores: Store[];
@@ -66,6 +67,7 @@ export interface Operation {
   balanceAfter: Money;
   description: string;
   metadata?: any;
+  gameDay?: number | null;
   createdAt: string;
   store?: { id: string; name: string } | null;
   sale?: any;

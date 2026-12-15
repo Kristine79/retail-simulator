@@ -82,6 +82,7 @@ export async function createPurchase(input: CreatePurchaseInput) {
           amount: totalAmount,
           balanceBefore,
           balanceAfter,
+          gameDay: game.currentDay,
           description: `Закупка: ${prepared.map(i => `${i.name} x${i.quantity}`).join(", ")}`,
           idempotencyKey: input.idempotencyKey,
           metadata: { supplier: input.supplier ?? "Основной поставщик", items: prepared.map(i => ({ ...i, unitCost: i.unitCost.toString(), totalCost: i.totalCost.toString() })) },

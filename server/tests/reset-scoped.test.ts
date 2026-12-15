@@ -50,8 +50,9 @@ describe("scoped reset", () => {
     createdProducts.push(g1.productId, g2.productId);
 
     // mutate game2 so we can detect unintended changes
-    await prisma.game.update({ where: { id: g2.gameId }, data: { balance: 777n } });
+    await prisma.game.update({ where: { id: g2.gameId }, data: { balance: 777n, currentDay: 5 } });
     await prisma.operation.create({ data: { gameId: g2.gameId, storeId: g2.storeId, type: OperationType.OPERATING_EXPENSE, amount: 10n, balanceBefore: 12345n, balanceAfter: 12335n, description: "marker op" } });
+    await prisma.game.update({ where: { id: g1.gameId }, data: { currentDay: 3 } });
 
     const g2Before = await prisma.game.findUniqueOrThrow({ where: { id: g2.gameId } });
     const g2OpsBefore = await prisma.operation.count({ where: { gameId: g2.gameId } });
@@ -64,9 +65,11 @@ describe("scoped reset", () => {
     const g1After = await prisma.game.findUniqueOrThrow({ where: { id: g1.gameId } });
     expect(g1After.balance).toBe(5000000n);
     expect(g1After.initialBalance).toBe(5000000n);
+    expect(g1After.currentDay).toBe(0);
     const g1Ops = await prisma.operation.findMany({ where: { gameId: g1.gameId } });
     expect(g1Ops.some(o => o.type === OperationType.OPENING_BALANCE)).toBe(true);
     expect(g1Ops.some(o => o.type === OperationType.INITIAL_STOCK)).toBe(true);
+    expect(g1Ops.every(o => o.gameDay === 0)).toBe(true);
 
     // game2 unchanged
     const g2After = await prisma.game.findUniqueOrThrow({ where: { id: g2.gameId } });
@@ -75,6 +78,7 @@ describe("scoped reset", () => {
     const g2CustAfter = await prisma.customer.count({ where: { gameId: g2.gameId } });
 
     expect(g2After.balance).toBe(g2Before.balance);
+    expect(g2After.currentDay).toBe(g2Before.currentDay);
     expect(g2After.name).toBe(g2Before.name);
     expect(g2OpsAfter).toBe(g2OpsBefore);
     expect(g2CustAfter).toBe(g2CustBefore);

@@ -5,6 +5,7 @@ import { parseMoneyToKopecks } from "../utils/money.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
 
 export interface CreateExpenseInput {
+  gameId?: string;
   storeId?: string;
   category: ExpenseCategory;
   amount: string | number | bigint;
@@ -21,6 +22,12 @@ export async function createExpense(input: CreateExpenseInput) {
   if (input.idempotencyKey !== undefined && (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.trim())) {
     throw new AppError(400, "VALIDATION_ERROR", "Idempotency-Key не может быть пустым");
   }
+  if (input.storeId !== undefined && (typeof input.storeId !== "string" || !input.storeId.trim())) {
+    throw new AppError(400, "VALIDATION_ERROR", "storeId не может быть пустым");
+  }
+  if (input.gameId !== undefined && (typeof input.gameId !== "string" || !input.gameId.trim())) {
+    throw new AppError(400, "VALIDATION_ERROR", "gameId не может быть пустым");
+  }
 
   if (input.idempotencyKey) {
     const existing = await prisma.operation.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { expense: true } });
@@ -29,12 +36,21 @@ export async function createExpense(input: CreateExpenseInput) {
 
   try {
     return await prisma.$transaction(async (tx) => {
-      let store = null as null | { id: string; gameId: string };
+      let store: { id: string; gameId: string } | null = null;
       if (input.storeId) {
         store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, gameId: true } });
         if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
       }
-      const game = await tx.game.findFirst({ where: store ? { id: store.gameId } : {}, orderBy: { createdAt: "desc" } });
+
+      const gameId = store?.gameId ?? input.gameId;
+      if (!gameId) {
+        throw new AppError(400, "VALIDATION_ERROR", "Нужно указать storeId или gameId");
+      }
+      if (store && input.gameId && input.gameId !== store.gameId) {
+        throw new AppError(400, "VALIDATION_ERROR", "gameId не совпадает с магазином");
+      }
+
+      const game = await tx.game.findUnique({ where: { id: gameId } });
       if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
 
       if (game.balance < amount) {
@@ -49,8 +65,15 @@ export async function createExpense(input: CreateExpenseInput) {
 
       const operation = await tx.operation.create({
         data: {
-          gameId: game.id, storeId: store?.id, type: OperationType.OPERATING_EXPENSE, amount,
-          balanceBefore, balanceAfter, description, idempotencyKey: input.idempotencyKey,
+          gameId: game.id,
+          storeId: store?.id,
+          type: OperationType.OPERATING_EXPENSE,
+          amount,
+          balanceBefore,
+          balanceAfter,
+          gameDay: game.currentDay,
+          description,
+          idempotencyKey: input.idempotencyKey,
           metadata: { category: input.category },
         },
       });

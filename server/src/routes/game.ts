@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { getCurrentGame, resetGame } from "../services/game.service.js";
+import { advanceDay, getCurrentGame, resetGame } from "../services/game.service.js";
 
 export const gameRouter = Router();
 
@@ -18,6 +18,17 @@ gameRouter.post("/reset", async (req, res, next) => {
     const name = typeof req.body?.name === "string" ? req.body.name : undefined;
     const game = await resetGame(gameId, name);
     res.status(200).json({ game, message: "Игра сброшена" });
+  } catch (e) {
+    next(e);
+  }
+});
+
+gameRouter.post("/advance-day", async (req, res, next) => {
+  try {
+    const gameId = typeof req.body?.gameId === "string" ? req.body.gameId : "";
+    const idempotencyKey = req.header("Idempotency-Key") ?? (typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined);
+    const result = await advanceDay(gameId, idempotencyKey);
+    res.status(result.idempotent ? 200 : 201).json(result);
   } catch (e) {
     next(e);
   }

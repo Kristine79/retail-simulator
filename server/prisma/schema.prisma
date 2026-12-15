@@ -58,6 +58,7 @@ model Game {
   id           String    @id @default(cuid())
   name         String
   currentStage GameStage @default(KIOSK)
+  currentDay   Int       @default(0)
   // Money in kopecks (BigInt). Balance is denormalized for fast reads but must match ledger.
   balance      BigInt
   initialBalance BigInt
@@ -191,6 +192,7 @@ model Operation {
   description   String
   metadata      Json?
   idempotencyKey String?      @unique
+  gameDay       Int?
   createdAt     DateTime      @default(now())
 
   game     Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
@@ -205,6 +207,7 @@ model Operation {
   @@index([storeId])
   @@index([type])
   @@index([createdAt])
+  @@index([gameId, gameDay])
 }
 
 model Purchase {

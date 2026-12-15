@@ -45,14 +45,27 @@ async function ensureProducts(db: Db) {
 }
 
 async function createInitialStateForGame(db: Db, gameId: string, name: string) {
-  await db.game.update({ where: { id: gameId }, data: { name, currentStage: GameStage.KIOSK, balance: INITIAL_BALANCE, initialBalance: INITIAL_BALANCE } });
+  await db.game.update({
+    where: { id: gameId },
+    data: { name, currentStage: GameStage.KIOSK, currentDay: 0, balance: INITIAL_BALANCE, initialBalance: INITIAL_BALANCE },
+  });
 
   const store = await db.store.create({
     data: { gameId, name: "Ларёк у метро", type: StoreType.KIOSK, stage: GameStage.KIOSK, location: "У станции метро", capacity: 120 },
   });
 
   await db.operation.create({
-    data: { gameId, storeId: store.id, type: OperationType.OPENING_BALANCE, amount: INITIAL_BALANCE, balanceBefore: 0n, balanceAfter: INITIAL_BALANCE, description: "Начальный капитал игры", metadata: { kind: "opening_balance" } },
+    data: {
+      gameId,
+      storeId: store.id,
+      type: OperationType.OPENING_BALANCE,
+      amount: INITIAL_BALANCE,
+      balanceBefore: 0n,
+      balanceAfter: INITIAL_BALANCE,
+      gameDay: 0,
+      description: "Начальный капитал игры",
+      metadata: { kind: "opening_balance" },
+    },
   });
 
   const products = await ensureProducts(db);
@@ -67,6 +80,7 @@ async function createInitialStateForGame(db: Db, gameId: string, name: string) {
         amount: p.purchasePrice * BigInt(p.initialQty),
         balanceBefore: INITIAL_BALANCE,
         balanceAfter: INITIAL_BALANCE,
+        gameDay: 0,
         description: `Начальный остаток: ${p.name} (${p.initialQty} шт.)`,
         metadata: { kind: "initial_stock", productId: p.id, productName: p.name, quantity: p.initialQty, unitCost: p.purchasePrice.toString(), totalCost: (p.purchasePrice * BigInt(p.initialQty)).toString(), note: "Стартовый набор. Стоимость учтена в начальных условиях, баланс не списывается повторно." },
       },

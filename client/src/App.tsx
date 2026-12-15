@@ -96,6 +96,14 @@ export function App() {
 
   const refresh = async () => { try { await loadAll(); } catch (e: any) { notify("err", e.message); } };
 
+  const handleAdvanceDay = () => act(async () => {
+    if (!game) return;
+    const key = globalThis.crypto?.randomUUID?.() ?? `day-${Date.now()}-${Math.random()}`;
+    const res = await api.advanceDay(game.id, key);
+    await loadAll();
+    notify("ok", res.idempotent ? `День уже был переключён (день ${res.day})` : `Наступил день ${res.day}`);
+  });
+
   const handleNextCustomer = () => act(async () => {
     if (!store) return;
     const res = await api.nextCustomer(store.id);
@@ -163,6 +171,9 @@ export function App() {
               <p className="text-xs font-bold uppercase tracking-[0.2em] text-brand-700">Retail Simulator • Этап: Ларёк</p>
               <h1 className="mt-1 text-3xl font-extrabold">{store.name}</h1>
               <p className="mt-1 text-sm text-slate-600">Управляй магазином: обслуживай покупателей, закупай товары, следи за деньгами.</p>
+              <div className="mt-2 inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-900">
+                День {game.currentDay}
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
               {(["shop","finance","history"] as Tab[]).map(t => (
@@ -170,6 +181,7 @@ export function App() {
                   {t==="shop"?"Магазин":t==="finance"?"Финансы":"История"}
                 </button>
               ))}
+              <button onClick={handleAdvanceDay} disabled={busy} className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600 disabled:opacity-50">Следующий день</button>
               <button onClick={refresh} disabled={busy} className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50">Обновить</button>
               <button onClick={() => act(async () => { if (!game) return; if (!confirm("Начать новую игру? Текущий прогресс будет сброшен.")) return; await api.resetGame(game.id); await loadAll(1,"","" ); notify("ok","Новая игра создана"); })} disabled={busy} className="rounded-xl bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 disabled:opacity-50">Новая игра</button>
             </div>
@@ -406,6 +418,7 @@ export function App() {
               <table className="min-w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2 pr-3">День</th>
                     <th className="py-2 pr-3">Время</th>
                     <th className="py-2 pr-3">Тип</th>
                     <th className="py-2 pr-3">Описание</th>
@@ -417,6 +430,7 @@ export function App() {
                 <tbody>
                   {operations.map(op => (
                     <tr key={op.id} className="border-b border-slate-100">
+                      <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{op.gameDay ?? "—"}</td>
                       <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{formatDate(op.createdAt)}</td>
                       <td className="py-2 pr-3"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold">{opTypeLabels[op.type] || op.type}</span></td>
                       <td className="py-2 pr-3">{op.description}</td>
@@ -443,6 +457,7 @@ export function App() {
                 </div>
                 <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
                   <div><span className="text-slate-500">ID:</span> {selectedOp.id}</div>
+                  <div><span className="text-slate-500">День:</span> {selectedOp.gameDay ?? "—"}</div>
                   <div><span className="text-slate-500">Тип:</span> {opTypeLabels[selectedOp.type] || selectedOp.type}</div>
                   <div><span className="text-slate-500">Сумма:</span> {formatMoney(selectedOp.amount)}</div>
                   <div><span className="text-slate-500">Баланс до/после:</span> {formatMoney(selectedOp.balanceBefore)} → {formatMoney(selectedOp.balanceAfter)}</div>

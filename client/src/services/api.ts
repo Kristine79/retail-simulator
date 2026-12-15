@@ -20,6 +20,12 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 export const api = {
   getGame: () => request<{ game: Game }>("/api/game"),
   resetGame: (gameId: string, name?: string) => request<{ game: Game }>("/api/game/reset", { method: "POST", body: JSON.stringify({ gameId, name }) }),
+  advanceDay: (gameId: string, idempotencyKey?: string) =>
+    request<{ game: Game; day: number; idempotent: boolean }>("/api/game/advance-day", {
+      method: "POST",
+      body: JSON.stringify({ gameId }),
+      headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
+    }),
 
   getProducts: () => request<{ products: Product[] }>("/api/products"),
   updateProductPrice: (id: string, sellingPrice: string) =>
