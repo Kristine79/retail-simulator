@@ -48,3 +48,35 @@ export const createWithdrawalSchema = z.object({
   description: z.string().max(500).optional(),
   idempotencyKey: z.string().min(1).optional(),
 });
+
+export const simulateSchema = z.object({
+  gameId: z.string().min(1),
+  storeId: z.string().min(1),
+  days: z.number().int().min(1).max(30),
+  customersPerDay: z.number().int().min(1).max(50),
+  seed: z.union([z.string().min(1).max(64), z.number().int()]).optional(),
+  idempotencyKey: z.string().min(1),
+});
+
+export const upsertAutomationRuleSchema = z.object({
+  storeId: z.string().min(1),
+  productId: z.string().min(1),
+  isEnabled: z.boolean(),
+  minimumStock: z.number().int().min(0),
+  orderQuantity: z.number().int().positive(),
+});
+
+export const setAutomationRuleEnabledSchema = z.object({
+  isEnabled: z.boolean(),
+});
+
+
+export const analyzeDemandSchema = z.object({
+  gameId: z.string().min(1),
+  storeId: z.string().min(1),
+});
+
+export const resetDemandSchema = z.object({
+  gameId: z.string().min(1),
+  storeId: z.string().min(1),
+});

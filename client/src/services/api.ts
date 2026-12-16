@@ -1,7 +1,8 @@
-import type { CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, Product } from "../types/game";
+import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, Product, SimulationResult } from "../types/game";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(path, {
+    cache: "no-store",
     ...options,
     headers: { "Content-Type": "application/json", ...(options?.headers || {}) },
   });
@@ -59,4 +60,27 @@ export const api = {
     if (storeId) sp.set("storeId", storeId);
     return request<FinanceSummary>(`/api/finance?${sp.toString()}`);
   },
+
+  simulate: (body: { gameId: string; storeId: string; days: number; customersPerDay: number; seed?: string | number }, idempotencyKey: string) =>
+    request<{ result: SimulationResult }>("/api/simulation/run", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
+
+  getAutomationRules: (storeId: string) =>
+    request<{ rules: AutomationRule[] }>(`/api/automation/rules?storeId=${encodeURIComponent(storeId)}`),
+  upsertAutomationRule: (body: { storeId: string; productId: string; isEnabled: boolean; minimumStock: number; orderQuantity: number }) =>
+    request<{ rule: AutomationRule }>("/api/automation/rules", { method: "PUT", body: JSON.stringify(body) }),
+  setAutomationRuleEnabled: (ruleId: string, isEnabled: boolean) =>
+    request<{ rule: AutomationRule }>(`/api/automation/rules/${encodeURIComponent(ruleId)}/enabled`, { method: "PATCH", body: JSON.stringify({ isEnabled }) }),
+  getAutomationLogs: (storeId: string, limit = 20) =>
+    request<{ logs: AutomationLog[] }>(`/api/automation/logs?storeId=${encodeURIComponent(storeId)}&limit=${limit}`),
+
+  getDemandCoefficients: (storeId: string) =>
+    request<{ storeId: string; gameId: string; coefficients: any[]; logs: any[] }>(`/api/adaptation?storeId=${encodeURIComponent(storeId)}`),
+  analyzeDemand: (body: { gameId: string; storeId: string }) =>
+    request<{ result: any }>("/api/adaptation/analyze", { method: "POST", body: JSON.stringify(body) }),
+  resetDemand: (body: { gameId: string; storeId: string }) =>
+    request<{ ok: boolean; resetCount: number }>("/api/adaptation/reset", { method: "POST", body: JSON.stringify(body) }),
 };

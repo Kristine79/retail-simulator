@@ -38,60 +38,68 @@ export async function advanceDay(gameId: string, idempotencyKey?: string) {
   if (!gameId || typeof gameId !== "string") {
     throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
   }
-  if (idempotencyKey !== undefined && (typeof idempotencyKey !== "string" || !idempotencyKey.trim())) {
-    throw new AppError(400, "VALIDATION_ERROR", "Idempotency-Key не может быть пустым");
+  if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) {
+    throw new AppError(400, "VALIDATION_ERROR", "Idempotency-Key обязателен для перехода на следующий день");
   }
 
-  if (idempotencyKey) {
-    const existing = await prisma.operation.findUnique({
-      where: { idempotencyKey },
-      include: { game: { include: { stores: { orderBy: { createdAt: "asc" } } } } },
-    });
-    if (existing) {
-      if (existing.gameId !== gameId || existing.type !== OperationType.SYSTEM) {
-        throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+  const existing = await prisma.operation.findUnique({
+    where: { idempotencyKey },
+    include: { game: { include: { stores: { orderBy: { createdAt: "asc" } } } } },
+  });
+  if (existing) {
+    if (existing.gameId !== gameId || existing.type !== OperationType.SYSTEM) {
+      throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+    }
+    return { game: existing.game, day: existing.game.currentDay, idempotent: true };
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const before = await tx.game.findUnique({ where: { id: gameId } });
+        if (!before) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
+
+        const updated = await tx.game.update({
+          where: { id: gameId },
+          data: { currentDay: { increment: 1 } },
+          include: { stores: { orderBy: { createdAt: "asc" } } },
+        });
+
+        await tx.operation.create({
+          data: {
+            gameId,
+            type: OperationType.SYSTEM,
+            amount: 0n,
+            balanceBefore: updated.balance,
+            balanceAfter: updated.balance,
+            gameDay: updated.currentDay,
+            description: `Переход на день ${updated.currentDay}`,
+            idempotencyKey,
+            metadata: { kind: "DAY_ADVANCE", previousDay: before.currentDay, currentDay: updated.currentDay },
+          },
+        });
+
+        return { game: updated, day: updated.currentDay, idempotent: false };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (err) {
+      if (isIdempotencyConflict(err)) {
+        const existing = await prisma.operation.findUnique({
+          where: { idempotencyKey },
+          include: { game: { include: { stores: { orderBy: { createdAt: "asc" } } } } },
+        });
+        if (existing && existing.gameId === gameId && existing.type === OperationType.SYSTEM) {
+          return { game: existing.game, day: existing.game.currentDay, idempotent: true };
+        }
+        // P2034 can mean the transaction rolled back before commit; safe to retry once with same key.
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034" && attempt === 0) {
+          continue;
+        }
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034") {
+          throw new AppError(409, "TRANSACTION_CONFLICT", "Конфликт параллельного обновления. Повторите запрос с тем же Idempotency-Key.");
+        }
       }
-      return { game: existing.game, day: existing.game.currentDay, idempotent: true };
+      throw err;
     }
   }
-
-  try {
-    return await prisma.$transaction(async (tx) => {
-      const before = await tx.game.findUnique({ where: { id: gameId } });
-      if (!before) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
-
-      const updated = await tx.game.update({
-        where: { id: gameId },
-        data: { currentDay: { increment: 1 } },
-        include: { stores: { orderBy: { createdAt: "asc" } } },
-      });
-
-      await tx.operation.create({
-        data: {
-          gameId,
-          type: OperationType.SYSTEM,
-          amount: 0n,
-          balanceBefore: updated.balance,
-          balanceAfter: updated.balance,
-          gameDay: updated.currentDay,
-          description: `Переход на день ${updated.currentDay}`,
-          idempotencyKey,
-          metadata: { kind: "DAY_ADVANCE", previousDay: before.currentDay, currentDay: updated.currentDay },
-        },
-      });
-
-      return { game: updated, day: updated.currentDay, idempotent: false };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  } catch (err) {
-    if (idempotencyKey && isIdempotencyConflict(err)) {
-      const existing = await prisma.operation.findUnique({
-        where: { idempotencyKey },
-        include: { game: { include: { stores: { orderBy: { createdAt: "asc" } } } } },
-      });
-      if (existing && existing.gameId === gameId && existing.type === OperationType.SYSTEM) {
-        return { game: existing.game, day: existing.game.currentDay, idempotent: true };
-      }
-    }
-    throw err;
-  }
+  throw new AppError(409, "TRANSACTION_CONFLICT", "Конфликт параллельного обновления. Повторите запрос с тем же Idempotency-Key.");
 }

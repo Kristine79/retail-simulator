@@ -15,6 +15,8 @@ export interface CreatePurchaseInput {
   items: PurchaseItemInput[];
   supplier?: string;
   idempotencyKey?: string;
+  operationType?: OperationType;
+  source?: "MANUAL" | "AUTOMATION";
 }
 
 async function findExistingByIdempotencyKey(key: string) {
@@ -74,18 +76,24 @@ export async function createPurchase(input: CreatePurchaseInput) {
       const balanceBefore = game.balance;
       const balanceAfter = game.balance - totalAmount;
 
+      const operationType = input.operationType ?? OperationType.PURCHASE;
+      const supplier = input.supplier ?? (operationType === OperationType.AUTOMATION_PURCHASE ? "Автозаказ" : "Основной поставщик");
       const operation = await tx.operation.create({
         data: {
           gameId: game.id,
           storeId: store.id,
-          type: OperationType.PURCHASE,
+          type: operationType,
           amount: totalAmount,
           balanceBefore,
           balanceAfter,
           gameDay: game.currentDay,
-          description: `Закупка: ${prepared.map(i => `${i.name} x${i.quantity}`).join(", ")}`,
+          description: `${operationType === OperationType.AUTOMATION_PURCHASE ? "Автозакупка" : "Закупка"}: ${prepared.map(i => `${i.name} x${i.quantity}`).join(", ")}`,
           idempotencyKey: input.idempotencyKey,
-          metadata: { supplier: input.supplier ?? "Основной поставщик", items: prepared.map(i => ({ ...i, unitCost: i.unitCost.toString(), totalCost: i.totalCost.toString() })) },
+          metadata: {
+            supplier,
+            source: input.source ?? (operationType === OperationType.AUTOMATION_PURCHASE ? "AUTOMATION" : "MANUAL"),
+            items: prepared.map(i => ({ ...i, unitCost: i.unitCost.toString(), totalCost: i.totalCost.toString() })),
+          },
         },
       });
 
@@ -93,7 +101,7 @@ export async function createPurchase(input: CreatePurchaseInput) {
         data: {
           storeId: store.id,
           operationId: operation.id,
-          supplier: input.supplier ?? "Основной поставщик",
+          supplier,
           totalAmount,
           items: {
             create: prepared.map(i => ({

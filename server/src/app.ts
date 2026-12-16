@@ -12,6 +12,9 @@ import { withdrawalsRouter } from "./routes/withdrawals.js";
 import { operationsRouter } from "./routes/operations.js";
 import { financeRouter } from "./routes/finance.js";
 import { customersRouter } from "./routes/customers.js";
+import { simulationRouter } from "./routes/simulation.js";
+import { automationRouter } from "./routes/automation.js";
+import { adaptationRouter } from "./routes/adaptation.js";
 import { listInventory } from "./services/inventory.service.js";
 
 installBigIntJsonSerializer();
@@ -35,6 +38,9 @@ app.use("/api/withdrawals", withdrawalsRouter);
 app.use("/api/operations", operationsRouter);
 app.use("/api/finance", financeRouter);
 app.use("/api/customers", customersRouter);
+app.use("/api/simulation", simulationRouter);
+app.use("/api/automation", automationRouter);
+app.use("/api/adaptation", adaptationRouter);
 
 // Convenience alias
 app.get("/api/inventory", async (req, res, next) => {

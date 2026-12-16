@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./services/api";
-import type { CustomerVisit, FinanceSummary, Game, InventoryItem, Operation } from "./types/game";
+import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, SimulationResult } from "./types/game";
 import { expenseLabels, formatDate, formatMoney, opTypeLabels, toKopecks } from "./utils/format";
 
 type Tab = "shop" | "finance" | "history";
@@ -52,6 +52,16 @@ export function App() {
   const [expenseDesc, setExpenseDesc] = useState("");
   const [withdrawAmount, setWithdrawAmount] = useState("100.00");
   const [selectedOp, setSelectedOp] = useState<Operation | null>(null);
+  const [simDays, setSimDays] = useState(3);
+  const [simCustomersPerDay, setSimCustomersPerDay] = useState(10);
+  const [simSeed, setSimSeed] = useState("");
+  const [simResult, setSimResult] = useState<SimulationResult | null>(null);
+  const [automationRules, setAutomationRules] = useState<AutomationRule[]>([]);
+  const [automationLogs, setAutomationLogs] = useState<AutomationLog[]>([]);
+  const [autoDraft, setAutoDraft] = useState<Record<string, { enabled: boolean; minimumStock: number; orderQuantity: number }>>({});
+  const [demandCoeffs, setDemandCoeffs] = useState<any[]>([]);
+  const [demandLogs, setDemandLogs] = useState<any[]>([]);
+  const [demandResult, setDemandResult] = useState<any | null>(null);
 
   const store = game?.stores?.[0];
 
@@ -65,11 +75,14 @@ export function App() {
     setGame(g);
     const storeId = g.stores[0]?.id;
     if (!storeId) return;
-    const [invRes, fin, opsRes, visitsRes] = await Promise.all([
+    const [invRes, fin, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes] = await Promise.all([
       api.getInventory(storeId),
       api.getFinance(g.id, storeId),
       api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: 12, type: nextType || undefined, q: nextQuery || undefined }),
       api.getVisits(storeId),
+      api.getAutomationRules(storeId).catch(() => ({ rules: [] as AutomationRule[] })),
+      api.getAutomationLogs(storeId, 10).catch(() => ({ logs: [] as AutomationLog[] })),
+      api.getDemandCoefficients(storeId).catch(() => ({ coefficients: [], logs: [] as any[] })),
     ]);
     setInventory(invRes.inventory);
     setFinance(fin);
@@ -79,6 +92,20 @@ export function App() {
     setVisits(visitsRes.visits);
     const waiting = visitsRes.visits.find(v => v.status === "WAITING") || null;
     setVisit(waiting);
+    setAutomationRules(autoRulesRes.rules);
+    setAutomationLogs(autoLogsRes.logs);
+    setDemandCoeffs(((demandRes as any).coefficients) ?? []);
+    setDemandLogs(((demandRes as any).logs) ?? []);
+    setAutoDraft((prev) => {
+      const next = { ...prev };
+      for (const rule of autoRulesRes.rules) {
+        next[rule.productId] = { enabled: rule.isEnabled, minimumStock: rule.minimumStock, orderQuantity: rule.orderQuantity };
+      }
+      for (const inv of invRes.inventory) {
+        if (!next[inv.productId]) next[inv.productId] = { enabled: false, minimumStock: 2, orderQuantity: 5 };
+      }
+      return next;
+    });
   }
 
   useEffect(() => {
@@ -102,6 +129,27 @@ export function App() {
     const res = await api.advanceDay(game.id, key);
     await loadAll();
     notify("ok", res.idempotent ? `День уже был переключён (день ${res.day})` : `Наступил день ${res.day}`);
+  });
+
+  const handleSimulate = () => act(async () => {
+    if (!game || !store) return;
+    const key = globalThis.crypto?.randomUUID?.() ?? `sim-${Date.now()}-${Math.random()}`;
+    const seed = simSeed.trim();
+    const res = await api.simulate(
+      {
+        gameId: game.id,
+        storeId: store.id,
+        days: Math.max(1, Math.min(30, Number(simDays) || 1)),
+        customersPerDay: Math.max(1, Math.min(50, Number(simCustomersPerDay) || 1)),
+        ...(seed ? { seed } : {}),
+      },
+      key,
+    );
+    setSimResult(res.result);
+    await loadAll();
+    notify("ok", res.result.idempotent
+      ? `Симуляция уже была выполнена (день ${res.result.endDay})`
+      : `Симуляция завершена: ${res.result.daysSimulated} дн., выручка ${formatMoney(res.result.totalRevenue)}`);
   });
 
   const handleNextCustomer = () => act(async () => {
@@ -144,6 +192,36 @@ export function App() {
     setExpenseDesc("");
     await loadAll();
     notify("ok", "Операционный расход записан");
+  });
+
+  const handleAnalyzeDemand = () => act(async () => {
+    if (!game || !store) return;
+    const res = await api.analyzeDemand({ gameId: game.id, storeId: store.id });
+    setDemandResult(res.result);
+    await loadAll();
+    notify(res.result?.applied ? "ok" : "err", res.result?.reason || "Анализ спроса выполнен");
+  });
+
+  const handleResetDemand = () => act(async () => {
+    if (!game || !store) return;
+    const res = await api.resetDemand({ gameId: game.id, storeId: store.id });
+    setDemandResult(null);
+    await loadAll();
+    notify("ok", `Коэффициенты спроса сброшены к 1.0 (изменено: ${res.resetCount})`);
+  });
+
+  const handleSaveAutomation = (productId: string) => act(async () => {
+    if (!store) return;
+    const draft = autoDraft[productId] ?? { enabled: false, minimumStock: 2, orderQuantity: 5 };
+    await api.upsertAutomationRule({
+      storeId: store.id,
+      productId,
+      isEnabled: draft.enabled,
+      minimumStock: Math.max(0, Math.floor(Number(draft.minimumStock) || 0)),
+      orderQuantity: Math.max(1, Math.floor(Number(draft.orderQuantity) || 1)),
+    });
+    await loadAll();
+    notify("ok", "Правило автозаказа сохранено");
   });
 
   const handleWithdraw = () => act(async () => {
@@ -327,6 +405,151 @@ export function App() {
               </section>
 
               <section className="rounded-3xl bg-white p-5 shadow-panel">
+                <h2 className="text-lg font-extrabold">Симуляция дней</h2>
+                <p className="text-sm text-slate-500">Прогоняет несколько игровых дней: покупатели приходят, продажи фиксируются, день переключается автоматически.</p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  <label className="text-sm">
+                    <div className="mb-1 text-slate-500">Дней</div>
+                    <input type="number" min={1} max={30} className="w-full rounded-xl border border-slate-200 px-3 py-2" value={simDays} onChange={e=>setSimDays(Number(e.target.value))} />
+                  </label>
+                  <label className="text-sm">
+                    <div className="mb-1 text-slate-500">Покупателей в день</div>
+                    <input type="number" min={1} max={50} className="w-full rounded-xl border border-slate-200 px-3 py-2" value={simCustomersPerDay} onChange={e=>setSimCustomersPerDay(Number(e.target.value))} />
+                  </label>
+                  <label className="text-sm">
+                    <div className="mb-1 text-slate-500">Seed (необязательно)</div>
+                    <input className="w-full rounded-xl border border-slate-200 px-3 py-2" value={simSeed} onChange={e=>setSimSeed(e.target.value)} placeholder="demo-1" />
+                  </label>
+                </div>
+                <button onClick={handleSimulate} disabled={busy} className="mt-3 rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50">Запустить симуляцию</button>
+                {simResult && (
+                  <div className="mt-3 rounded-xl bg-slate-50 p-3 text-sm ring-1 ring-slate-200">
+                    <div className="font-semibold">Итог симуляции {simResult.idempotent ? "(повтор по ключу)" : ""}</div>
+                    <div className="mt-2 grid gap-1 text-slate-700 sm:grid-cols-2">
+                      <div>Дни: {simResult.startDay} → {simResult.endDay} ({simResult.daysSimulated})</div>
+                      <div>Визитов: {simResult.totalVisits}</div>
+                      <div>Продаж (полных): {simResult.servedVisits}</div>
+                      <div>Частичных: {simResult.partiallyServedVisits}</div>
+                      <div>Не обслужено: {simResult.unmetVisits}</div>
+                      <div>UNMET спрос (шт): {simResult.totalUnmetDemandQty}</div>
+                      <div>Выручка: {formatMoney(simResult.totalRevenue)}</div>
+                      <div>Баланс после: {formatMoney(simResult.finalBalance)}</div>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="rounded-3xl bg-white p-5 shadow-panel">
+                <h2 className="text-lg font-extrabold">Автозаказ</h2>
+                <p className="text-sm text-slate-500">Настройте автозакупку по товарам: при низком остатке магазин попробует пополнить запас через обычную закупку.</p>
+                <div className="mt-3 space-y-3">
+                  {inventory.map((item) => {
+                    const draft = autoDraft[item.productId] ?? { enabled: false, minimumStock: 2, orderQuantity: 5 };
+                    const rule = automationRules.find((r) => r.productId === item.productId);
+                    return (
+                      <div key={item.id} className="rounded-xl border border-slate-200 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-sm">{item.product.name}</div>
+                            <div className="text-xs text-slate-500">Остаток: {item.quantity} шт. {rule ? (rule.isEnabled ? '• правило включено' : '• правило выключено') : '• правило не задано'}</div>
+                          </div>
+                          <label className="flex items-center gap-2 text-xs text-slate-600">
+                            <input type="checkbox" checked={draft.enabled} onChange={(e) => setAutoDraft((p) => ({ ...p, [item.productId]: { ...draft, enabled: e.target.checked } }))} />
+                            Вкл.
+                          </label>
+                        </div>
+                        <div className="mt-2 grid grid-cols-3 gap-2">
+                          <label className="text-xs text-slate-500">Мин. остаток
+                            <input type="number" min={0} className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 text-sm" value={draft.minimumStock}
+                              onChange={(e) => setAutoDraft((p) => ({ ...p, [item.productId]: { ...draft, minimumStock: Number(e.target.value) } }))} />
+                          </label>
+                          <label className="text-xs text-slate-500">Кол-во заказа
+                            <input type="number" min={1} className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 text-sm" value={draft.orderQuantity}
+                              onChange={(e) => setAutoDraft((p) => ({ ...p, [item.productId]: { ...draft, orderQuantity: Number(e.target.value) } }))} />
+                          </label>
+                          <div className="flex items-end">
+                            <button onClick={() => handleSaveAutomation(item.productId)} disabled={busy} className="w-full rounded-lg bg-slate-800 px-2 py-2 text-xs font-bold text-white hover:bg-slate-900 disabled:opacity-50">Сохранить</button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {inventory.length === 0 && <div className="text-sm text-slate-500">Нет товаров для настройки.</div>}
+                </div>
+                <div className="mt-4">
+                  <div className="text-sm font-semibold">Последние события автозаказа</div>
+                  <div className="mt-2 space-y-2">
+                    {automationLogs.slice(0, 8).map((log) => (
+                      <div key={log.id} className="rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium">{log.rule?.product?.name ?? 'Товар'}</span>
+                          <span className={`text-xs font-semibold ${log.status === 'SUCCESS' ? 'text-emerald-700' : log.status === 'FAILED' ? 'text-rose-700' : 'text-slate-500'}`}>{log.status}</span>
+                        </div>
+                        <div className="text-xs text-slate-600">{log.message}</div>
+                        <div className="text-xs text-slate-400">{formatDate(log.createdAt)}</div>
+                      </div>
+                    ))}
+                    {automationLogs.length === 0 && <div className="text-sm text-slate-500">Событий автозаказа пока нет.</div>}
+                  </div>
+                </div>
+              </section>
+
+              <section className="rounded-3xl bg-white p-5 shadow-panel">
+                <h2 className="text-lg font-extrabold">Адаптация спроса</h2>
+                <p className="text-sm text-slate-500">Анализ последних 3 завершённых игровых дней. Коэффициенты влияют на выбор товаров в следующих симуляциях и визитах.</p>
+                <div className="mt-3 flex gap-2">
+                  <button onClick={handleAnalyzeDemand} disabled={busy} className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50">Проанализировать спрос</button>
+                  <button onClick={handleResetDemand} disabled={busy} className="rounded-xl bg-slate-200 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-300 disabled:opacity-50">Сбросить к 1.0</button>
+                </div>
+                {demandResult && (
+                  <div className="mt-3 rounded-xl bg-slate-50 p-3 text-sm ring-1 ring-slate-200">
+                    <div className="font-semibold">{demandResult.applied ? "Анализ применён" : "Анализ не применён"}</div>
+                    <div className="text-slate-600">{demandResult.reason}</div>
+                  </div>
+                )}
+                <div className="mt-3 space-y-2">
+                  {(demandCoeffs.length > 0 ? demandCoeffs : inventory.map((i:any)=>({ productId:i.productId, productName:i.product.name, demandCoefficient:1.0 }))).map((c:any) => (
+                    <div key={c.productId} className="rounded-xl border border-slate-200 px-3 py-2 text-sm flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium">{c.productName}</div>
+                        <div className="text-xs text-slate-500">Коэффициент спроса: x{Number(c.demandCoefficient ?? 1).toFixed(2)}</div>
+                      </div>
+                      <div className={`text-xs font-semibold ${Number(c.demandCoefficient ?? 1) > 1 ? 'text-emerald-700' : Number(c.demandCoefficient ?? 1) < 1 ? 'text-amber-700' : 'text-slate-500'}`}>
+                        {Number(c.demandCoefficient ?? 1) > 1 ? 'выше' : Number(c.demandCoefficient ?? 1) < 1 ? 'ниже' : 'норма'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {demandResult?.items?.length > 0 && (
+                  <div className="mt-3">
+                    <div className="text-sm font-semibold">Результат последнего анализа</div>
+                    <div className="mt-2 space-y-2">
+                      {demandResult.items.map((it:any) => (
+                        <div key={it.productId} className="rounded-xl bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200">
+                          <div className="font-medium text-sm">{it.productName}: {Number(it.previousCoefficient).toFixed(2)} → {Number(it.demandCoefficient).toFixed(2)}</div>
+                          <div className="text-slate-600">Продано за окно: {it.soldQtyLastWindow} (ср. {it.avgSoldQty}) {it.ratio !== null ? `• ratio ${it.ratio}` : ''}</div>
+                          <div className="text-slate-500">{it.reason}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {demandLogs.length > 0 && (
+                  <div className="mt-3">
+                    <div className="text-sm font-semibold">Последние изменения</div>
+                    <div className="mt-2 space-y-2">
+                      {demandLogs.slice(0,5).map((l:any) => (
+                        <div key={l.id} className="rounded-xl bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200">
+                          <div className="font-medium">{l.product?.name ?? 'Товар'}: {Number(l.previousCoefficient).toFixed(2)} → {Number(l.newCoefficient).toFixed(2)}</div>
+                          <div className="text-slate-600">{l.reason}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="rounded-3xl bg-white p-5 shadow-panel">
                 <h2 className="text-lg font-extrabold">Последние события</h2>
                 <div className="mt-3 space-y-2">
                   {visits.slice(0,5).map(v => (
@@ -472,3 +695,5 @@ export function App() {
     </div>
   );
 }
+
+

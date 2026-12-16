@@ -3,6 +3,7 @@ import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
 import { multiplyMoney } from "../utils/money.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
+import { runAutomationAfterSale } from "./automation.service.js";
 
 export interface CreateSaleInput {
   storeId: string;
@@ -20,6 +21,33 @@ async function findExistingSale(key: string) {
   });
 }
 
+async function tryRunAutomationAfterSaleSafe(params: {
+  gameId: string;
+  storeId: string | null;
+  productId: string;
+  triggerOperationId: string;
+  triggerType: OperationType;
+}) {
+  if (params.triggerType !== OperationType.SALE) return null;
+  if (!params.storeId) return null;
+  try {
+    return await runAutomationAfterSale({
+      gameId: params.gameId,
+      storeId: params.storeId,
+      productId: params.productId,
+      triggerOperationId: params.triggerOperationId,
+    });
+  } catch (err) {
+    // Automation must not cancel an already completed sale. Recovery can happen on next idempotent sale retry/check.
+    console.error("[automation] post-sale check failed", {
+      triggerOperationId: params.triggerOperationId,
+      productId: params.productId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { skipped: true, reason: "AUTOMATION_ERROR" as const };
+  }
+}
+
 export async function createSale(input: CreateSaleInput) {
   if (!input.storeId || typeof input.storeId !== "string") throw new AppError(400, "VALIDATION_ERROR", "storeId обязателен");
   if (!input.productId || typeof input.productId !== "string") throw new AppError(400, "VALIDATION_ERROR", "productId обязателен");
@@ -32,11 +60,20 @@ export async function createSale(input: CreateSaleInput) {
 
   if (input.idempotencyKey) {
     const existing = await findExistingSale(input.idempotencyKey);
-    if (existing) return { operation: existing, sale: existing.sale, idempotent: true };
+    if (existing) {
+      const automation = await tryRunAutomationAfterSaleSafe({
+        gameId: existing.gameId,
+        storeId: existing.storeId,
+        productId: input.productId,
+        triggerOperationId: existing.id,
+        triggerType: existing.type,
+      });
+      return { operation: existing, sale: existing.sale, idempotent: true, automation };
+    }
   }
 
   try {
-  return await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const store = await tx.store.findUnique({ where: { id: input.storeId } });
     if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
     const game = await tx.game.findUnique({ where: { id: store.gameId } });
@@ -214,10 +251,32 @@ export async function createSale(input: CreateSaleInput) {
       idempotent: false,
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+  // Post-sale automation runs after committed sale. It must not cancel the sale.
+  if (!result.idempotent && result.sale && result.operation?.type === OperationType.SALE) {
+    const automation = await tryRunAutomationAfterSaleSafe({
+      gameId: (result.operation as any).gameId,
+      storeId: (result.operation as any).storeId,
+      productId: input.productId,
+      triggerOperationId: (result.operation as any).id,
+      triggerType: OperationType.SALE,
+    });
+    return { ...result, automation };
+  }
+  return result;
   } catch (err) {
     if (input.idempotencyKey && isIdempotencyConflict(err)) {
       const existing = await findExistingSale(input.idempotencyKey);
-      if (existing) return { operation: existing, sale: existing.sale, idempotent: true };
+      if (existing) {
+        const automation = await tryRunAutomationAfterSaleSafe({
+          gameId: existing.gameId,
+          storeId: existing.storeId,
+          productId: input.productId,
+          triggerOperationId: existing.id,
+          triggerType: existing.type,
+        });
+        return { operation: existing, sale: existing.sale, idempotent: true, automation };
+      }
     }
     throw err;
   }

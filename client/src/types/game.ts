@@ -102,3 +102,87 @@ export interface FinanceSummary {
     formula: string;
   };
 }
+
+export interface SimulationResult {
+  runKey: string;
+  gameId: string;
+  storeId: string;
+  startDay: number;
+  endDay: number;
+  daysSimulated: number;
+  customersPerDay: number;
+  seed: string | number | null;
+  totalVisits: number;
+  servedVisits: number;
+  partiallyServedVisits: number;
+  unmetVisits: number;
+  salesOperations: number;
+  unmetDemandOperations: number;
+  totalRevenue: Money;
+  totalUnmetDemandQty: number;
+  finalBalance: Money;
+  idempotent: boolean;
+}
+
+export interface AutomationRule {
+  id: string;
+  storeId: string;
+  productId: string;
+  isEnabled: boolean;
+  minimumStock: number;
+  orderQuantity: number;
+  product?: Product;
+  logs?: AutomationLog[];
+}
+
+export interface AutomationLog {
+  id: string;
+  ruleId: string;
+  operationId?: string | null;
+  status: "SUCCESS" | "FAILED" | "SKIPPED";
+  message: string;
+  metadata?: any;
+  createdAt: string;
+  rule?: AutomationRule;
+  operation?: Operation | null;
+}
+
+
+export interface DemandCoefficient {
+  productId: string;
+  productName: string;
+  demandCoefficient: number;
+  baseCoefficient?: number;
+  observationsCount?: number;
+  updatedAt?: string | null;
+}
+
+export interface AdaptationLogEntry {
+  id: string;
+  gameId: string;
+  storeId: string;
+  productId: string;
+  previousCoefficient: number;
+  newCoefficient: number;
+  reason: string;
+  metadata?: any;
+  createdAt: string;
+  product?: { id: string; name: string };
+}
+
+export interface DemandAnalysisResult {
+  applied: boolean;
+  reason: string;
+  window: { fromDay: number; toDay: number; completedDaysRequired: number; completedDays: number };
+  items: Array<{
+    productId: string;
+    productName: string;
+    demandCoefficient: number;
+    previousCoefficient: number;
+    soldQtyLastWindow: number;
+    avgSoldQty: number;
+    ratio: number | null;
+    reason: string;
+    changed: boolean;
+  }>;
+}
