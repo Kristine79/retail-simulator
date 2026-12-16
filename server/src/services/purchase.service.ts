@@ -3,6 +3,7 @@ import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
 import { calcWac, multiplyMoney, parseMoneyToKopecks } from "../utils/money.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db-tx.js";
 
 export interface PurchaseItemInput {
   productId: string;
@@ -128,7 +129,7 @@ export async function createPurchase(input: CreatePurchaseInput) {
       await tx.game.update({ where: { id: game.id }, data: { balance: balanceAfter } });
 
       return { operation, purchase, balanceBefore: balanceBefore.toString(), balanceAfter: balanceAfter.toString(), idempotent: false };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { ...INTERACTIVE_TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   } catch (err) {
     if (input.idempotencyKey && isIdempotencyConflict(err)) {
       const existing = await findExistingByIdempotencyKey(input.idempotencyKey);

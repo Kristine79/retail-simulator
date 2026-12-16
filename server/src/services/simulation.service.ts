@@ -137,14 +137,15 @@ async function ensureStartedRecord(input: SimulateInput, startDay: number, param
     if (!existingParams || !sameParams(existingParams, params)) {
       throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
     }
-    return existing;
+    return { record: existing, fresh: false };
   }
 
   const game = await prisma.game.findUnique({ where: { id: input.gameId } });
   if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
 
   try {
-    return await prisma.operation.create({
+    return {
+      record: await prisma.operation.create({
       data: {
         gameId: input.gameId,
         storeId: input.storeId,
@@ -164,7 +165,9 @@ async function ensureStartedRecord(input: SimulateInput, startDay: number, param
           params: { days: params.days, customersPerDay: params.customersPerDay, seed: params.seed },
         },
       },
-    });
+    }),
+      fresh: true,
+    };
   } catch (err) {
     if (isIdempotencyConflict(err)) {
       const raced = await prisma.operation.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
@@ -173,7 +176,7 @@ async function ensureStartedRecord(input: SimulateInput, startDay: number, param
         if (!existingParams || !sameParams(existingParams, params)) {
           throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
         }
-        return raced;
+        return { record: raced, fresh: false };
       }
     }
     throw err;
@@ -221,12 +224,13 @@ export async function simulateDays(input: SimulateInput): Promise<SimulationSumm
   }
 
   const started = await ensureStartedRecord(input, game.currentDay, params);
-  const startedParams = parseParams(started.metadata);
+  const startedParams = parseParams(started.record.metadata);
   if (!startedParams || !sameParams(startedParams, params)) {
     throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
   }
 
-  const startDay = typeof (started.metadata as any)?.startDay === "number" ? (started.metadata as any).startDay : game.currentDay;
+  const startDay = typeof (started.record.metadata as any)?.startDay === "number" ? (started.record.metadata as any).startDay : game.currentDay;
+  const canSkipResumeChecks = started.fresh;
   const { customers, products } = await loadPlanData(input.gameId, input.storeId);
   const rng = createRng(seed ?? undefined);
 
@@ -250,7 +254,7 @@ export async function simulateDays(input: SimulateInput): Promise<SimulationSumm
       const stepKey = `${input.idempotencyKey}:d:${dayOffset}:c:${i}`;
       const visitId = stableId("sv", input.idempotencyKey, dayOffset, i);
 
-      const existingStepOp = await prisma.operation.findUnique({ where: { idempotencyKey: stepKey } });
+      const existingStepOp = canSkipResumeChecks ? null : await prisma.operation.findUnique({ where: { idempotencyKey: stepKey } });
       if (existingStepOp) {
         // Already applied (sale or unmet demand) - include in summary.
         totalVisits += 1;
@@ -274,7 +278,7 @@ export async function simulateDays(input: SimulateInput): Promise<SimulationSumm
       }
 
       // Ensure visit exists (resume after crash between visit create and sale).
-      let visit = await prisma.customerVisit.findUnique({ where: { id: visitId } });
+      let visit = canSkipResumeChecks ? null : await prisma.customerVisit.findUnique({ where: { id: visitId } });
       if (!visit) {
         try {
           visit = await prisma.customerVisit.create({

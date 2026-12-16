@@ -2,6 +2,7 @@ import { ExpenseCategory, GameStage, OperationType, Prisma, StoreType } from "@p
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db-tx.js";
 
 const KIOSK_TO_STORE = {
   minDay: 5,
@@ -230,7 +231,7 @@ export async function upgradeStage(gameId: string) {
     });
 
     return { from, to, gameId };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).then(async (result) => {
+  }, { ...INTERACTIVE_TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).then(async (result) => {
     // Post-tx: add extra products for STORE (idempotent, no money). Uses prisma client.
     if (result.to === "STORE") {
       const game = await prisma.game.findUnique({ where: { id: result.gameId }, include: { stores: { orderBy: { createdAt: "asc" } } } });
@@ -366,7 +367,7 @@ export async function openBranch(input: { gameId: string; idempotencyKey: string
       });
 
       return { operation, expense, store: branch, idempotent: false as const };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { ...INTERACTIVE_TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
     const status = await getProgressionStatus(gameId);
     return { ...result, status };
@@ -381,3 +382,4 @@ export async function openBranch(input: { gameId: string; idempotencyKey: string
     throw err;
   }
 }
+

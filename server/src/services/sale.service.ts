@@ -1,8 +1,9 @@
 import { OperationType, Prisma, VisitStatus } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
-import { multiplyMoney } from "../utils/money.js";
+import { multiplyMoney, parseMoneyToKopecks } from "../utils/money.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db-tx.js";
 import { runAutomationAfterSale } from "./automation.service.js";
 
 export interface CreateSaleInput {
@@ -250,7 +251,7 @@ export async function createSale(input: CreateSaleInput) {
       balanceAfter: balanceAfter.toString(),
       idempotent: false,
     };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { ...INTERACTIVE_TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   // Post-sale automation runs after committed sale. It must not cancel the sale.
   if (!result.idempotent && result.sale && result.operation?.type === OperationType.SALE) {

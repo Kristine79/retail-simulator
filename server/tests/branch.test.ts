@@ -2,6 +2,7 @@ import "dotenv/config";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ExpenseCategory, OperationType, PrismaClient } from "@prisma/client";
 import { openBranch, getProgressionStatus } from "../src/services/progression.service.js";
+import { getFinanceSummary } from "../src/services/finance.service.js";
 import { resetGameData } from "../prisma/seed.js";
 
 const prisma = new PrismaClient();
@@ -143,6 +144,17 @@ describe("P1.2b open branch (backend)", () => {
 
     const expected = (openingAgg._sum.amount ?? 0n) + (salesAgg._sum.amount ?? 0n) - (purchasesAgg._sum.amount ?? 0n) - (expenseAgg._sum.amount ?? 0n) - (withdrawalsAgg._sum.amount ?? 0n);
     expect(game.balance).toBe(expected);
+  });
+
+  it("finance reconciliation matches company ledger for primary store and branches", async () => {
+    const game = await prisma.game.findUniqueOrThrow({ where: { id: gameId }, include: { stores: { orderBy: { createdAt: "asc" } } } });
+    for (const store of game.stores) {
+      const summary = await getFinanceSummary(gameId, store.id);
+      expect(summary.metrics.currentBalance).toBe(game.balance.toString());
+      expect(summary.reconciliation.actualBalance).toBe(game.balance.toString());
+      expect(summary.reconciliation.expectedBalance).toBe(game.balance.toString());
+      expect(summary.reconciliation.matches).toBe(true);
+    }
   });
 
   it("progression status shows store count and open-branch availability", async () => {

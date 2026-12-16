@@ -3,6 +3,7 @@ import { prisma } from "../db/prisma.js";
 import { resetGameData } from "../../prisma/seed.js";
 import { AppError } from "../middleware/error-handler.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db-tx.js";
 
 export async function getCurrentGame() {
   const game = await prisma.game.findFirst({
@@ -80,7 +81,7 @@ export async function advanceDay(gameId: string, idempotencyKey?: string) {
         });
 
         return { game: updated, day: updated.currentDay, idempotent: false };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, { ...INTERACTIVE_TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (err) {
       if (isIdempotencyConflict(err)) {
         const existing = await prisma.operation.findUnique({
