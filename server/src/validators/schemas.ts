@@ -80,3 +80,15 @@ export const resetDemandSchema = z.object({
   gameId: z.string().min(1),
   storeId: z.string().min(1),
 });
+
+
+export const upgradeStageSchema = z.object({
+  gameId: z.string().min(1),
+});
+
+
+export const openBranchSchema = z.object({
+  gameId: z.string().min(1),
+  name: z.string().trim().min(1).max(80).optional(),
+  idempotencyKey: z.string().trim().min(1).max(200),
+});

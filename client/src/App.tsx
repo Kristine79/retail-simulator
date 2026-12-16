@@ -62,20 +62,29 @@ export function App() {
   const [demandCoeffs, setDemandCoeffs] = useState<any[]>([]);
   const [demandLogs, setDemandLogs] = useState<any[]>([]);
   const [demandResult, setDemandResult] = useState<any | null>(null);
+  const [progressionStatus, setProgressionStatus] = useState<any | null>(null);
+  const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
 
-  const store = game?.stores?.[0];
+  const store = game?.stores?.find((s) => s.id === selectedStoreId) ?? game?.stores?.[0] ?? null;
 
   const notify = (kind: "ok" | "err", text: string) => {
     setNotice({ kind, text });
     window.setTimeout(() => setNotice(null), 3500);
   };
 
-  async function loadAll(nextPage = opPage, nextType = opType, nextQuery = opQuery) {
+  async function loadAll(nextPage = opPage, nextType = opType, nextQuery = opQuery, storeIdOverride?: string | null) {
     const g = (await api.getGame()).game;
     setGame(g);
-    const storeId = g.stores[0]?.id;
+    const storeId = (storeIdOverride && g.stores.some(s => s.id === storeIdOverride))
+      ? storeIdOverride
+      : (storeIdOverride === null)
+        ? g.stores[0]?.id
+        : (selectedStoreId && g.stores.some(s => s.id === selectedStoreId))
+          ? selectedStoreId
+          : g.stores[0]?.id;
     if (!storeId) return;
-    const [invRes, fin, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes] = await Promise.all([
+    setSelectedStoreId(storeId);
+    const [invRes, fin, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes, progressionRes] = await Promise.all([
       api.getInventory(storeId),
       api.getFinance(g.id, storeId),
       api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: 12, type: nextType || undefined, q: nextQuery || undefined }),
@@ -83,6 +92,7 @@ export function App() {
       api.getAutomationRules(storeId).catch(() => ({ rules: [] as AutomationRule[] })),
       api.getAutomationLogs(storeId, 10).catch(() => ({ logs: [] as AutomationLog[] })),
       api.getDemandCoefficients(storeId).catch(() => ({ coefficients: [], logs: [] as any[] })),
+      api.getProgression(g.id).catch(() => ({ status: null })),
     ]);
     setInventory(invRes.inventory);
     setFinance(fin);
@@ -96,6 +106,7 @@ export function App() {
     setAutomationLogs(autoLogsRes.logs);
     setDemandCoeffs(((demandRes as any).coefficients) ?? []);
     setDemandLogs(((demandRes as any).logs) ?? []);
+    setProgressionStatus((progressionRes as any)?.status ?? null);
     setAutoDraft((prev) => {
       const next = { ...prev };
       for (const rule of autoRulesRes.rules) {
@@ -194,6 +205,22 @@ export function App() {
     notify("ok", "Операционный расход записан");
   });
 
+  const handleUpgradeStage = () => act(async () => {
+    if (!game) return;
+    const res = await api.upgradeStage(game.id);
+    await loadAll();
+    notify("ok", `Уровень повышен: ${res.from} → ${res.to}`);
+  });
+
+  const handleOpenBranch = () => act(async () => {
+    if (!game) return;
+    const key = `open-branch:${game.id}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    const res = await api.openBranch(game.id, key);
+    const newStoreId = res?.store?.id ?? null;
+    await loadAll(1, "", "", newStoreId);
+    notify("ok", `Филиал открыт: ${res?.store?.name ?? "новая точка"}`);
+  });
+
   const handleAnalyzeDemand = () => act(async () => {
     if (!game || !store) return;
     const res = await api.analyzeDemand({ gameId: game.id, storeId: store.id });
@@ -237,6 +264,28 @@ export function App() {
 
   const applyHistoryFilter = () => act(async () => { await loadAll(1, opType, opQuery); });
 
+  const handleSelectStore = (storeId: string) => act(async () => {
+    if (!storeId || storeId === selectedStoreId) return;
+    setSelectedStoreId(storeId);
+    setInventory([]);
+    setVisit(null);
+    setVisits([]);
+    setOperations([]);
+    setOpTotal(0);
+    setOpPage(1);
+    setSelectedOp(null);
+    setAutomationRules([]);
+    setAutomationLogs([]);
+    setDemandCoeffs([]);
+    setDemandLogs([]);
+    setDemandResult(null);
+    setSimResult(null);
+    setAutoDraft({});
+    setBuyQty({});
+    setPriceEdit({});
+    await loadAll(1, "", "", storeId);
+  });
+
   if (loading) return <div className="p-8 text-slate-600">Загрузка игры...</div>;
   if (!game || !store) return <div className="p-8 text-rose-700">Игра не найдена. Проверьте backend/API.</div>;
 
@@ -246,8 +295,24 @@ export function App() {
         <header className="rounded-3xl bg-white/85 p-5 shadow-panel backdrop-blur">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.2em] text-brand-700">Retail Simulator • Этап: Ларёк</p>
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-brand-700">Retail Simulator • Этап: {progressionStatus?.currentStageLabel ?? (game.currentStage === "STORE" ? "Магазин" : game.currentStage === "CHAIN" ? "Торговая сеть" : "Ларёк")}</p>
               <h1 className="mt-1 text-3xl font-extrabold">{store.name}</h1>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Торговая точка</label>
+                <select
+                  value={store.id}
+                  onChange={(e) => void handleSelectStore(e.target.value)}
+                  disabled={busy}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
+                >
+                  {(game.stores ?? []).map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name} ({st.type})
+                    </option>
+                  ))}
+                </select>
+                <span className="text-xs text-slate-500">{(game.stores?.length ?? 0)}/{progressionStatus?.maxStores ?? 3} точек</span>
+              </div>
               <p className="mt-1 text-sm text-slate-600">Управляй магазином: обслуживай покупателей, закупай товары, следи за деньгами.</p>
               <div className="mt-2 inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-900">
                 День {game.currentDay}
@@ -261,7 +326,32 @@ export function App() {
               ))}
               <button onClick={handleAdvanceDay} disabled={busy} className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600 disabled:opacity-50">Следующий день</button>
               <button onClick={refresh} disabled={busy} className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50">Обновить</button>
-              <button onClick={() => act(async () => { if (!game) return; if (!confirm("Начать новую игру? Текущий прогресс будет сброшен.")) return; await api.resetGame(game.id); await loadAll(1,"","" ); notify("ok","Новая игра создана"); })} disabled={busy} className="rounded-xl bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 disabled:opacity-50">Новая игра</button>
+              <button onClick={() => act(async () => {
+                if (!game) return;
+                if (!confirm("Начать новую игру? Текущий прогресс будет сброшен.")) return;
+                await api.resetGame(game.id);
+                setSelectedStoreId(null);
+                setInventory([]);
+                setVisit(null);
+                setVisits([]);
+                setOperations([]);
+                setOpTotal(0);
+                setOpPage(1);
+                setOpType("");
+                setOpQuery("");
+                setSelectedOp(null);
+                setAutomationRules([]);
+                setAutomationLogs([]);
+                setDemandCoeffs([]);
+                setDemandLogs([]);
+                setDemandResult(null);
+                setSimResult(null);
+                setAutoDraft({});
+                setBuyQty({});
+                setPriceEdit({});
+                await loadAll(1, "", "", null);
+                notify("ok", "Новая игра создана");
+              })} disabled={busy} className="rounded-xl bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 disabled:opacity-50">Новая игра</button>
             </div>
           </div>
           {notice && <div className={`mt-4 rounded-xl px-4 py-3 text-sm ${notice.kind==="ok"?"bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200":"bg-rose-50 text-rose-800 ring-1 ring-rose-200"}`}>{notice.text}</div>}
@@ -490,6 +580,73 @@ export function App() {
                       </div>
                     ))}
                     {automationLogs.length === 0 && <div className="text-sm text-slate-500">Событий автозаказа пока нет.</div>}
+                  </div>
+                </div>
+              </section>
+
+              <section className="rounded-3xl bg-white p-5 shadow-panel">
+                <h2 className="text-lg font-extrabold">Прогрессия развития</h2>
+                <p className="text-sm text-slate-500">Текущий уровень, условия следующего перехода и открытые возможности.</p>
+                <div className="mt-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
+                  <div className="font-semibold">Текущий уровень: {progressionStatus?.currentStageLabel ?? "—"}</div>
+                  {progressionStatus?.nextStageLabel && <div className="text-sm text-slate-600">Следующий уровень: {progressionStatus.nextStageLabel}</div>}
+                </div>
+                {progressionStatus?.conditions?.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    <div className="text-sm font-semibold">Условия перехода</div>
+                    {progressionStatus.conditions.map((c:any) => (
+                      <div key={c.key} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm">
+                        <span>{c.label}</span>
+                        <span className={c.met ? "font-semibold text-emerald-700" : "font-semibold text-amber-700"}>{c.met ? "✓" : "…"}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {progressionStatus?.nextStage && (
+                  <button onClick={handleUpgradeStage} disabled={busy || !progressionStatus?.canUpgrade} className="mt-3 rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+                    Перейти на уровень: {progressionStatus.nextStageLabel}
+                  </button>
+                )}
+                {!progressionStatus?.nextStage && <div className="mt-3 text-sm text-emerald-700 font-semibold">Максимальный уровень достигнут.</div>}
+
+                {progressionStatus?.currentStage === "CHAIN" && (
+                  <div className="mt-4 rounded-xl border border-brand-200 bg-brand-50 p-3">
+                    <div className="text-sm font-semibold text-brand-900">Торговая сеть: филиалы</div>
+                    <div className="mt-1 text-sm text-slate-700">
+                      Точек: {progressionStatus?.storesCount ?? (game.stores?.length ?? 0)} / {progressionStatus?.maxStores ?? 3}. Стоимость открытия: {formatMoney(progressionStatus?.branchOpenCost ?? "3000000")}.
+                    </div>
+                    <div className="mt-1 text-xs text-slate-500">Общий баланс компании: {formatMoney(game.balance)} (общий для всех точек).</div>
+                    <button
+                      onClick={handleOpenBranch}
+                      disabled={busy || !progressionStatus?.canOpenBranch}
+                      className="mt-3 rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50"
+                    >
+                      Открыть филиал за {formatMoney(progressionStatus?.branchOpenCost ?? "3000000")}
+                    </button>
+                    {!progressionStatus?.canOpenBranch && (
+                      <div className="mt-2 text-xs text-slate-600">
+                        {(progressionStatus?.storesCount ?? 0) >= (progressionStatus?.maxStores ?? 3)
+                          ? "Достигнут лимит точек."
+                          : (BigInt(game.balance) < BigInt(progressionStatus?.branchOpenCost ?? "3000000")
+                            ? "Недостаточно средств на общем балансе."
+                            : "Открытие доступно только при выполнении условий.")}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <div className="text-sm font-semibold">Открыто сейчас</div>
+                    <ul className="mt-1 text-sm text-slate-600 list-disc pl-5">
+                      {(progressionStatus?.unlocked ?? []).map((x:string)=><li key={x}>{x}</li>)}
+                    </ul>
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold">Откроется дальше</div>
+                    <ul className="mt-1 text-sm text-slate-600 list-disc pl-5">
+                      {(progressionStatus?.nextUnlocks ?? []).length ? (progressionStatus.nextUnlocks.map((x:string)=><li key={x}>{x}</li>)) : <li>—</li>}
+                    </ul>
                   </div>
                 </div>
               </section>

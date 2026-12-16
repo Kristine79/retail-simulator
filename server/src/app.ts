@@ -15,6 +15,7 @@ import { customersRouter } from "./routes/customers.js";
 import { simulationRouter } from "./routes/simulation.js";
 import { automationRouter } from "./routes/automation.js";
 import { adaptationRouter } from "./routes/adaptation.js";
+import { progressionRouter } from "./routes/progression.js";
 import { listInventory } from "./services/inventory.service.js";
 
 installBigIntJsonSerializer();
@@ -41,6 +42,7 @@ app.use("/api/customers", customersRouter);
 app.use("/api/simulation", simulationRouter);
 app.use("/api/automation", automationRouter);
 app.use("/api/adaptation", adaptationRouter);
+app.use("/api/progression", progressionRouter);
 
 // Convenience alias
 app.get("/api/inventory", async (req, res, next) => {

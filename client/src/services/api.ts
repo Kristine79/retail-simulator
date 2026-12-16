@@ -83,4 +83,15 @@ export const api = {
     request<{ result: any }>("/api/adaptation/analyze", { method: "POST", body: JSON.stringify(body) }),
   resetDemand: (body: { gameId: string; storeId: string }) =>
     request<{ ok: boolean; resetCount: number }>("/api/adaptation/reset", { method: "POST", body: JSON.stringify(body) }),
+
+  getProgression: (gameId: string) =>
+    request<{ status: any }>(`/api/progression/status?gameId=${encodeURIComponent(gameId)}`),
+  upgradeStage: (gameId: string) =>
+    request<any>("/api/progression/upgrade", { method: "POST", body: JSON.stringify({ gameId }) }),
+  openBranch: (gameId: string, idempotencyKey: string, name?: string) =>
+    request<any>("/api/progression/open-branch", {
+      method: "POST",
+      body: JSON.stringify({ gameId, name }),
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
 };
