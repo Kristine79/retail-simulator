@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./helpers/db-guard.js";
 import { afterAll, describe, expect, it } from "vitest";
 import { PrismaClient, OperationType, GameStage, StoreType } from "@prisma/client";
 import { resetGameData } from "../prisma/seed.js";

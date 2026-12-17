@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./helpers/db-guard.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { PrismaClient, OperationType, GameStage, StoreType } from "@prisma/client";

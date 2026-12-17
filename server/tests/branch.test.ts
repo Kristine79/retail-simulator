@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./helpers/db-guard.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ExpenseCategory, OperationType, PrismaClient } from "@prisma/client";
 import { openBranch, getProgressionStatus } from "../src/services/progression.service.js";

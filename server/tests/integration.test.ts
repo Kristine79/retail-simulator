@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./helpers/db-guard.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PrismaClient, OperationType } from "@prisma/client";
 import { createPurchase } from "../src/services/purchase.service.js";

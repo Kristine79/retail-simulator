@@ -9,6 +9,33 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
 const serverDir = path.join(repoRoot, "server");
 
+function assertSafeDbForE2E(): void {
+  const allow = process.env.E2E_ALLOW_DB === "I_UNDERSTAND";
+  const allowRemote = process.env.ALLOW_REMOTE_TEST_DB === "I_UNDERSTAND";
+  const envPath = path.join(serverDir, ".env");
+  const raw = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
+  const m = raw.match(/^DATABASE_URL\s*=\s*"?([^"\r\n]+)"?/m);
+  const url = process.env.DATABASE_URL || (m ? m[1] : "");
+  let host = "";
+  try { host = url ? new URL(url).hostname.toLowerCase() : ""; } catch { host = ""; }
+  const local = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (!url || !host) {
+    throw new Error("[e2e-db-guard] DATABASE_URL is missing. E2E tests require an isolated test DB.");
+  }
+  if (!local && !(allow && allowRemote)) {
+    throw new Error(
+      "[e2e-db-guard] Refusing to run Playwright E2E against a non-local database. " +
+      "Use isolated local PostgreSQL or a dedicated Neon test branch, then set E2E_ALLOW_DB=I_UNDERSTAND and ALLOW_REMOTE_TEST_DB=I_UNDERSTAND."
+    );
+  }
+  if (!allow) {
+    throw new Error(
+      "[e2e-db-guard] E2E tests are destructive for game data. Set E2E_ALLOW_DB=I_UNDERSTAND only when DATABASE_URL points to an isolated test DB."
+    );
+  }
+}
+assertSafeDbForE2E();
+
 function runNodeScript(script: string) {
   const file = path.join(os.tmpdir(), `retail-e2e-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
   fs.writeFileSync(file, script, "utf8");
@@ -62,7 +89,26 @@ const require = createRequire(process.cwd() + '/package.json');
 require('dotenv').config({ path: process.cwd() + '/.env' });
 const { PrismaClient } = require('@prisma/client');
 const p = new PrismaClient();
-await p.game.update({ where: { id: ${JSON.stringify(id)} }, data: { createdAt: new Date('2020-01-01T00:00:05.000Z') } });
+const gid = ${JSON.stringify(id)};
+const stores = await p.store.findMany({ where: { gameId: gid }, select: { id: true } });
+const storeIds = stores.map(s => s.id);
+await p.automationLog.deleteMany({ where: { rule: { store: { gameId: gid } } } });
+await p.automationRule.deleteMany({ where: { store: { gameId: gid } } });
+await p.adaptationLog.deleteMany({ where: { gameId: gid } });
+await p.adaptationParameter.deleteMany({ where: { gameId: gid } });
+await p.customerVisit.deleteMany({ where: { storeId: { in: storeIds } } });
+await p.saleItem.deleteMany({ where: { sale: { storeId: { in: storeIds } } } });
+await p.purchaseItem.deleteMany({ where: { purchase: { storeId: { in: storeIds } } } });
+await p.ownerWithdrawal.deleteMany({ where: { gameId: gid } });
+await p.expense.deleteMany({ where: { operation: { gameId: gid } } });
+await p.sale.deleteMany({ where: { storeId: { in: storeIds } } });
+await p.purchase.deleteMany({ where: { storeId: { in: storeIds } } });
+await p.operation.deleteMany({ where: { gameId: gid } });
+await p.inventory.deleteMany({ where: { storeId: { in: storeIds } } });
+await p.gameEvent.deleteMany({ where: { gameId: gid } });
+await p.customer.deleteMany({ where: { gameId: gid } });
+await p.store.deleteMany({ where: { gameId: gid } });
+await p.game.deleteMany({ where: { id: gid } });
 await p.$disconnect();
 `);
 }
@@ -193,5 +239,7 @@ test.describe("desktop branch switching (CHAIN)", () => {
     await expect(page.locator(".hud")).toBeVisible();
   });
 });
+
+
 
 

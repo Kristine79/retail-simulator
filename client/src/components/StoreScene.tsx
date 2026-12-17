@@ -18,13 +18,10 @@ interface StoreSceneProps {
   onNextCustomer: () => void;
   onServe: () => void;
   onSelectStore: (storeId: string) => void;
+  onSelectProduct: (productId: string) => void;
 }
 
-const STAGE_TITLE: Record<string, string> = {
-  KIOSK: "Ларёк",
-  STORE: "Магазин",
-  CHAIN: "Торговая сеть",
-};
+const STAGE_TITLE: Record<string, string> = { KIOSK: "Ларёк", STORE: "Магазин", CHAIN: "Торговая сеть" };
 
 function signType(stage: string, store: Store): string {
   if (store.type === "BRANCH") return "Филиал сети";
@@ -33,22 +30,22 @@ function signType(stage: string, store: Store): string {
   return "Ларёк";
 }
 
-export function StoreScene({
-  game,
-  store,
-  inventory,
-  visit,
-  busy,
-  flash,
-  onNextCustomer,
-  onServe,
-  onSelectStore,
-}: StoreSceneProps) {
+function moodFor(visit: CustomerVisit | null, flash: SceneFlash | null): "idle" | "happy" | "sad" | "waiting" {
+  if (flash?.kind === "sale") return "happy";
+  if (flash?.kind === "unmet") return "sad";
+  if (visit?.status === "WAITING") return "waiting";
+  return "idle";
+}
+
+export function StoreScene({ game, store, inventory, visit, busy, flash, onNextCustomer, onServe, onSelectStore, onSelectProduct }: StoreSceneProps) {
   const stage = (game.currentStage || store.stage || "KIOSK").toUpperCase();
   const isChain = stage === "CHAIN";
-  const availableForVisit = visit
-    ? inventory.find((i) => i.productId === visit.productId)?.quantity ?? 0
-    : 0;
+  const availableForVisit = visit ? inventory.find((i) => i.productId === visit.productId)?.quantity ?? 0 : 0;
+  const mood = moodFor(visit, flash);
+  const customerName = visit?.customer?.name || "Покупатель";
+  const customerAvatar = visit?.customer?.avatar || "🙂";
+  const isWaiting = visit?.status === "WAITING";
+  const showNetwork = (game.stores?.length ?? 0) > 1;
 
   return (
     <section className={`scene scene--${stage}`} aria-label={`Игровая сцена: ${store.name}`}>
@@ -62,28 +59,17 @@ export function StoreScene({
       </div>
 
       <div className="scene-topline">
-        <span className="scene-chip">
-          <span className="scene-chip__dot" /> Магазин работает
-        </span>
-        <span className="scene-chip scene-chip--muted">
-          {STAGE_TITLE[stage] ?? "Ларёк"} • {inventory.length} товаров
-        </span>
+        <span className="scene-chip"><span className="scene-chip__dot" /> Магазин работает</span>
+        <span className="scene-chip scene-chip--muted">{STAGE_TITLE[stage] ?? "Магазин"} · {inventory.length} товаров</span>
       </div>
 
-      {isChain && (
+      {showNetwork && (
         <div className="scene-network" aria-label="Точки торговой сети">
           <span className="scene-network__label">Точки сети</span>
           <div className="scene-network__list">
             {game.stores.map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => onSelectStore(st.id)}
-                disabled={busy}
-                aria-pressed={st.id === store.id}
-                className={`network-node ${st.id === store.id ? "is-active" : ""}`}
-              >
-                <span aria-hidden="true">{st.type === "BRANCH" ? "🏬" : "🏪"}</span>
+              <button key={st.id} type="button" onClick={() => onSelectStore(st.id)} disabled={busy} aria-pressed={st.id === store.id} className={`network-node ${st.id === store.id ? "is-active" : ""}`}>
+                <span aria-hidden="true">{st.type === "BRANCH" ? "🏪" : "🏬"}</span>
                 <span className="network-node__name">{st.name}</span>
               </button>
             ))}
@@ -102,124 +88,102 @@ export function StoreScene({
         </div>
 
         <div className="store-body">
-          <div className="store-shelves" aria-label="Полки с товарами">
-            {inventory.map((item) => {
-              const qty = item.quantity;
-              const state = qty <= 0 ? "out" : qty <= 3 ? "low" : "ok";
-              return (
-                <div key={item.id} className={`shelf-slot shelf-slot--${state}`}>
-                  <div className="shelf-item">
-                    <span className="shelf-emoji" aria-hidden="true">
-                      {productEmoji(item.product.name, item.product.category)}
-                    </span>
-                    <span className="shelf-name">{item.product.name}</span>
-                  </div>
-                  <div className="shelf-plank">
-                    <span className={`shelf-badge shelf-badge--${state}`}>
-                      {qty <= 0 ? "Нет в наличии" : `${qty} шт.`}
-                    </span>
-                  </div>
+          <div className="store-interior">
+            <div className="interior-wall" aria-hidden="true">
+              <div className="interior-window"><span /><span /></div>
+              {stage !== "KIOSK" && <div className="interior-poster">СВЕЖИЕ<br/>ТОВАРЫ</div>}
+              <div className="interior-clock">{String(game.currentDay).padStart(2, "0")}</div>
+            </div>
+
+            <div className="store-shelves" aria-label="Полки с товарами">
+              {inventory.map((item) => {
+                const qty = item.quantity;
+                const state = qty <= 0 ? "out" : qty <= 3 ? "low" : "ok";
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`shelf-slot shelf-slot--${state} shelf-slot--interactive`}
+                    onClick={() => onSelectProduct(item.productId)}
+                    title={`Открыть в ассортименте: ${item.product.name}`}
+                    aria-label={`Открыть товар ${item.product.name} в ассортименте`}
+                  >
+                    <div className="shelf-item">
+                      <span className="shelf-emoji" aria-hidden="true">{productEmoji(item.product.name, item.product.category)}</span>
+                      <span className="shelf-name">{item.product.name}</span>
+                    </div>
+                    <div className="shelf-plank">
+                      <span className={`shelf-badge shelf-badge--${state}`}>{qty <= 0 ? "нет в наличии" : `${qty} шт.`}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {stage !== "KIOSK" && (
+              <div className="fridge" aria-hidden="true">
+                <div className="fridge__top">ХОЛОДИЛЬНИК</div>
+                <div className="fridge__glass">
+                  <div className="fridge__bottles"><span>🥛</span><span>🥤</span><span>🧃</span></div>
                 </div>
-              );
-            })}
-            {inventory.length === 0 && (
-              <div className="shelf-empty">Полки пусты — закупите товары в панели управления.</div>
+              </div>
             )}
           </div>
 
-          <div className="store-front-row">
+          <div className="store-counter-wrap">
             <div className="store-counter">
-              <div className="cash-register">
-                <div className="cash-register__screen">
-                  <span>КАССА</span>
-                  <strong>{formatMoney(game.balance)}</strong>
-                </div>
-                <div className="cash-register__keys" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </div>
+              <div className="store-counter__top" />
+              <div className="store-counter__label">КАССА</div>
+              <div className="store-counter__items" aria-hidden="true">
+                <span className="counter-item">🧾</span>
+                <span className="counter-item">💳</span>
+                <span className="counter-item counter-item--muted">🛍️</span>
               </div>
-              <div className="counter-front" aria-hidden="true" />
-            </div>
-
-            <div className="store-customer">
-              {visit ? (
-                <div key={visit.id} className="customer-pop">
-                  <div className="speech-bubble">
-                    <div className="speech-bubble__kicker">Покупатель у прилавка</div>
-                    <div className="speech-bubble__want">
-                      Хочет: <b>{visit.product.name}</b> × {visit.requestedQty}
-                    </div>
-                    <div className="speech-bubble__meta">
-                      На полке:{" "}
-                      <b className={availableForVisit <= 0 ? "is-bad" : availableForVisit < visit.requestedQty ? "is-warn" : "is-good"}>
-                        {availableForVisit} шт.
-                      </b>{" "}
-                      • {formatMoney(visit.product.sellingPrice)} / шт.
-                    </div>
-                    {availableForVisit < visit.requestedQty && availableForVisit > 0 && (
-                      <div className="speech-bubble__warn">
-                        Можно обслужить частично: {availableForVisit} из {visit.requestedQty}.
-                      </div>
-                    )}
-                    {availableForVisit <= 0 && (
-                      <div className="speech-bubble__danger">
-                        Товара нет — покупатель уйдёт, спрос будет зафиксирован.
-                      </div>
-                    )}
-                  </div>
-                  <div className="customer-figure">
-                    <div className="customer-avatar" aria-hidden="true">
-                      {visit.customer.avatar || "🙂"}
-                    </div>
-                    <div className="customer-name">{visit.customer.name}</div>
-                  </div>
-                </div>
-              ) : (
-                <div className="customer-empty">
-                  <div className="customer-empty__icon" aria-hidden="true">
-                    🛎️
-                  </div>
-                  <div>
-                    <div className="customer-empty__title">У прилавка пока никого</div>
-                    <div className="customer-empty__text">
-                      Нажмите «Следующий покупатель», чтобы начать обслуживание.
-                    </div>
-                  </div>
-                </div>
-              )}
+              <div className="store-counter__display">{formatMoney(game.balance)}</div>
+              <div className="store-counter__front" />
             </div>
           </div>
         </div>
       </div>
 
-      {flash && (
-        <div key={flash.id} className={`scene-flash scene-flash--${flash.kind}`} role="status">
-          {flash.text}
+      <div className={`scene-customer-area mood-${mood} ${isWaiting ? "is-active" : ""}`} key={visit?.id || "no-visit"}>
+        <div className="customer-figure" aria-label="Покупатель">
+          <div className={`customer-figure__avatar ${isWaiting ? "is-waiting" : ""} ${flash?.kind === "sale" ? "is-happy" : ""} ${flash?.kind === "unmet" ? "is-sad" : ""}`}>
+            <span className="customer-figure__body" aria-hidden="true">{customerAvatar}</span>
+            <span className="customer-figure__shadow" aria-hidden="true" />
+          </div>
         </div>
-      )}
+      </div>
 
-      <div className="scene-actionbar">
-        <div className="scene-actionbar__info">
-          {visit ? (
-            <span>
-              У прилавка: <b>{visit.customer.name}</b>
-            </span>
-          ) : (
-            <span>Прилавок свободен — позовите покупателя</span>
-          )}
+      {flash && <div className={`scene-flash scene-flash--${flash.kind}`} role="status">{flash.text}</div>}
+
+      <div className="scene-footer">
+        <div className="scene-footer__left">
+          <div className="store-entrance" aria-hidden="true">
+            <div className="store-entrance__sign">ОТКРЫТО</div>
+            <div className="store-entrance__door"><span className="store-entrance__knob" /></div>
+            <div className="store-entrance__mat">WELCOME</div>
+            <div className="store-entrance__plant" aria-hidden="true">🪴</div>
+          </div>
         </div>
-        <div className="scene-actionbar__buttons">
-          {visit && (
-            <button type="button" onClick={onServe} disabled={busy} className="btn-game btn-game--primary">
-              Обслужить
-            </button>
-          )}
-          <button type="button" onClick={onNextCustomer} disabled={busy} className="btn-game btn-game--gold">
-            Следующий покупатель
-          </button>
+        <div className="scene-footer__right">
+          <div className="scene-status" aria-live="polite">
+            <div className="scene-status__title">{isWaiting ? "У прилавка" : "Касса свободна"}</div>
+            {isWaiting && visit ? (
+              <>
+                <div className="scene-status__text"><strong>{customerName}</strong> хочет купить: {visit.product.name} × {visit.requestedQty}</div>
+                <div className={`scene-status__stock ${availableForVisit <= 0 ? "is-out" : ""}`}>
+                  {availableForVisit > 0 ? `В наличии: ${availableForVisit} шт.` : "Нет в наличии"}
+                </div>
+              </>
+            ) : (
+              <div className="scene-status__text">Нажмите «Следующий покупатель», чтобы начать обслуживание.</div>
+            )}
+          </div>
+          <div className="scene-actions" data-tour="cashier">
+            <button type="button" onClick={onServe} disabled={busy || !isWaiting} className={`btn-game ${isWaiting ? "btn-game--green" : "btn-game--ghost"}`}>Обслужить</button>
+            <button type="button" onClick={onNextCustomer} disabled={busy || isWaiting} className={`btn-game ${!isWaiting ? "btn-game--gold" : "btn-game--ghost"}`}>Следующий покупатель</button>
+          </div>
         </div>
       </div>
     </section>

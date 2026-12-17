@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./helpers/db-guard.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { OperationType, PrismaClient, VisitStatus } from "@prisma/client";

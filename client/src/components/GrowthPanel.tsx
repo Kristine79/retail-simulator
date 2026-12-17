@@ -1,4 +1,4 @@
-import type { Game } from "../types/game";
+import type { Game, InventoryItem } from "../types/game";
 import { formatMoney } from "../utils/format";
 
 interface GrowthPanelProps {
@@ -12,80 +12,74 @@ interface GrowthPanelProps {
   demandResult: any | null;
   onAnalyzeDemand: () => void;
   onResetDemand: () => void;
+  inventory: InventoryItem[];
 }
 
 const STAGES = [
-  { key: "KIOSK", label: "Ларёк", icon: "🏪" },
-  { key: "STORE", label: "Магазин", icon: "🏬" },
-  { key: "CHAIN", label: "Сеть", icon: "🏙️" },
+  { key: "KIOSK", label: "Ларёк", icon: "🏪", desc: "Маленькая точка, базовый ассортимент" },
+  { key: "STORE", label: "Магазин", icon: "🏬", desc: "Больше места, холодильник, новые товары" },
+  { key: "CHAIN", label: "Сеть", icon: "🏙️", desc: "Несколько филиалов и управление сетью" },
 ];
 
-function stageIndex(stage?: string) {
-  const idx = STAGES.findIndex((s) => s.key === stage);
-  return idx < 0 ? 0 : idx;
+function stageIndex(stage?: string) { const idx = STAGES.findIndex((s) => s.key === stage); return idx < 0 ? 0 : idx; }
+
+function demandLabel(coeff: number): string {
+  if (coeff > 1) return "высокий спрос";
+  if (coeff < 1) return "низкий спрос";
+  return "норма";
 }
 
-export function GrowthPanel({
-  game,
-  busy,
-  progressionStatus,
-  onUpgrade,
-  onOpenBranch,
-  demandCoeffs,
-  demandLogs,
-  demandResult,
-  onAnalyzeDemand,
-  onResetDemand,
-}: GrowthPanelProps) {
+function demandPillClass(coeff: number): string {
+  if (coeff > 1) return "pill pill--ok";
+  if (coeff < 1) return "pill pill--bad";
+  return "pill";
+}
+
+function priceText(value: string | number | bigint | undefined): string {
+  if (value === undefined || value === null) return "—";
+  try { return formatMoney(typeof value === "bigint" ? value : BigInt(String(value))); } catch { return "—"; }
+}
+
+export function GrowthPanel({ game, busy, progressionStatus, onUpgrade, onOpenBranch, demandCoeffs, demandLogs, demandResult, onAnalyzeDemand, onResetDemand, inventory }: GrowthPanelProps) {
   const currentStage = progressionStatus?.currentStage ?? game.currentStage ?? "KIOSK";
   const currentIdx = stageIndex(currentStage);
+  const priceByProductId = new Map(inventory.map((i) => [i.productId, i.product.sellingPrice]));
 
   return (
     <div className="panel-stack">
       <div>
         <div className="panel-title">Путь развития</div>
-        <p className="panel-desc">Выполняйте условия, чтобы открывать новые возможности и торговые точки.</p>
+        <p className="panel-desc">Развивайте бизнес от маленького ларька до сети магазинов.</p>
       </div>
 
-      <div className="stage-track" aria-label="Этапы развития">
+      <div className="stage-map" aria-label="Этапы развития">
         {STAGES.map((s, idx) => (
-          <div
-            key={s.key}
-            className={`stage-node ${idx === currentIdx ? "is-current" : idx < currentIdx ? "is-done" : ""}`}
-          >
-            <span className="stage-node__icon" aria-hidden="true">
-              {s.icon}
-            </span>
-            <span className="stage-node__label">{s.label}</span>
-            {idx < STAGES.length - 1 && <span className="stage-node__link" aria-hidden="true" />}
+          <div key={s.key} className={`stage-card ${idx === currentIdx ? "is-current" : idx < currentIdx ? "is-done" : ""}`}>
+            <div className="stage-card__icon" aria-hidden="true">{s.icon}</div>
+            <div className="stage-card__body">
+              <div className="stage-card__label">{s.label}</div>
+              <div className="stage-card__desc">{s.desc}</div>
+            </div>
+            <div className="stage-card__state">{idx < currentIdx ? "Готово" : idx === currentIdx ? "Сейчас" : "Дальше"}</div>
           </div>
         ))}
       </div>
 
-      <div className="panel-block">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="panel-block game-card">
+        <div className="panel-title-row" style={{justifyContent:"space-between"}}>
           <div>
-            <div className="text-sm font-bold">Текущий уровень: {progressionStatus?.currentStageLabel ?? "—"}</div>
-            {progressionStatus?.nextStageLabel && (
-              <div className="text-xs text-[#7b6a54]">Следующий уровень: {progressionStatus.nextStageLabel}</div>
-            )}
+            <div className="panel-title">Текущий уровень: {progressionStatus?.currentStageLabel ?? "-"}</div>
+            {progressionStatus?.nextStageLabel && <p className="panel-desc">Следующий уровень: {progressionStatus.nextStageLabel}</p>}
           </div>
-          <span className="points-chip">
-            {progressionStatus?.storesCount ?? game.stores?.length ?? 0}/{progressionStatus?.maxStores ?? 3} точек
-          </span>
+          <span className="points-chip">{progressionStatus?.storesCount ?? game.stores?.length ?? 0}/{progressionStatus?.maxStores ?? 3} точек</span>
         </div>
 
         {progressionStatus?.conditions?.length > 0 && (
-          <div className="mt-3 space-y-2">
-            <div className="text-xs font-bold uppercase tracking-wide text-[#8a765c]">Условия перехода</div>
+          <div className="cond-list">
+            <div className="field-label" style={{marginTop:10}}>Условия перехода</div>
             {progressionStatus.conditions.map((c: any) => (
-              <div
-                key={c.key}
-                className={`condition-row ${c.met ? "is-met" : ""}`}
-              >
-                <span className="condition-row__check" aria-hidden="true">
-                  {c.met ? "✓" : "•"}
-                </span>
+              <div key={c.key} className={`cond-row ${c.met ? "is-met" : ""}`}>
+                <span className="cond-row__check" aria-hidden="true">{c.met ? "✓" : "•"}</span>
                 <span>{c.label}</span>
               </div>
             ))}
@@ -93,137 +87,74 @@ export function GrowthPanel({
         )}
 
         {progressionStatus?.nextStage && (
-          <button
-            type="button"
-            onClick={onUpgrade}
-            disabled={busy || !progressionStatus?.canUpgrade}
-            className={`btn-panel mt-3 w-full ${progressionStatus?.canUpgrade ? "btn-panel--gold" : "btn-panel--teal"}`}
-          >
+          <button type="button" onClick={onUpgrade} disabled={busy || !progressionStatus?.canUpgrade} className={`btn-game btn-full ${progressionStatus?.canUpgrade ? "btn-game--green" : "btn-game--ghost"}`}>
             Перейти на уровень: {progressionStatus.nextStageLabel}
           </button>
         )}
-        {!progressionStatus?.nextStage && (
-          <div className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-700">
-            Максимальный уровень достигнут.
-          </div>
-        )}
+        {!progressionStatus?.nextStage && <div className="recon-banner recon-banner--ok" style={{marginTop:10}}>Максимальный уровень достигнут.</div>}
       </div>
 
       {progressionStatus?.currentStage === "CHAIN" && (
-        <div className="branch-box">
-          <div className="flex items-center gap-2 text-sm font-bold text-[#2c4f2a]">
-            <span aria-hidden="true">🏬</span> Торговая сеть: филиалы
-          </div>
-          <div className="mt-1 text-xs text-[#4d3c26]">
-            Точек: {progressionStatus?.storesCount ?? game.stores?.length ?? 0} / {progressionStatus?.maxStores ?? 3}. Стоимость открытия:{" "}
-            {formatMoney(progressionStatus?.branchOpenCost ?? "200000")}.
-          </div>
-          <div className="mt-1 text-[11px] text-[#7b6a54]">
-            Общий баланс компании: {formatMoney(game.balance)} (общий для всех точек).
-          </div>
-          <button
-            type="button"
-            onClick={onOpenBranch}
-            disabled={busy || !progressionStatus?.canOpenBranch}
-            className="btn-panel btn-panel--teal mt-3 w-full"
-          >
+        <div className="panel-block game-card">
+          <div className="panel-title">Торговая сеть: филиалы</div>
+          <p className="panel-desc">Точек: {progressionStatus?.storesCount ?? game.stores?.length ?? 0} / {progressionStatus?.maxStores ?? 3}. Стоимость открытия: {formatMoney(progressionStatus?.branchOpenCost ?? "200000")}.</p>
+          <p className="panel-desc">Общий баланс: {formatMoney(game.balance)}.</p>
+          <button type="button" onClick={onOpenBranch} disabled={busy || !progressionStatus?.canOpenBranch} className="btn-game btn-game--green btn-full" style={{marginTop:10}}>
             Открыть филиал за {formatMoney(progressionStatus?.branchOpenCost ?? "200000")}
           </button>
           {!progressionStatus?.canOpenBranch && (
-            <div className="mt-2 text-[11px] text-[#7b6a54]">
-              {(progressionStatus?.storesCount ?? 0) >= (progressionStatus?.maxStores ?? 3)
-                ? "Достигнут лимит точек."
-                : BigInt(game.balance) < BigInt(progressionStatus?.branchOpenCost ?? "200000")
-                  ? "Недостаточно средств на общем балансе."
-                  : "Открытие доступно только при выполнении условий."}
-            </div>
+            <p className="panel-desc" style={{marginTop:8}}>
+              {(progressionStatus?.storesCount ?? 0) >= (progressionStatus?.maxStores ?? 3) ? "Достигнут лимит точек." : BigInt(game.balance) < BigInt(progressionStatus?.branchOpenCost ?? "200000") ? "Недостаточно средств." : "Открытие пока недоступно."}
+            </p>
           )}
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="panel-block">
-          <div className="text-xs font-bold uppercase tracking-wide text-[#8a765c]">Открыто сейчас</div>
-          <ul className="mt-1 list-disc pl-4 text-xs text-[#5d4b34]">
-            {(progressionStatus?.unlocked ?? []).map((x: string) => (
-              <li key={x}>{x}</li>
-            ))}
-          </ul>
-        </div>
-        <div className="panel-block">
-          <div className="text-xs font-bold uppercase tracking-wide text-[#8a765c]">Откроется дальше</div>
-          <ul className="mt-1 list-disc pl-4 text-xs text-[#5d4b34]">
-            {(progressionStatus?.nextUnlocks ?? []).length ? (
-              progressionStatus.nextUnlocks.map((x: string) => <li key={x}>{x}</li>)
-            ) : (
-              <li>—</li>
-            )}
-          </ul>
-        </div>
-      </div>
-
-      <div className="panel-divider" />
-
-      <div>
+      <div className="panel-block game-card">
         <div className="panel-title">Адаптация спроса</div>
-        <p className="panel-desc">
-          Анализ последних 3 завершённых игровых дней. Коэффициенты влияют на выбор товаров в следующих симуляциях и визитах.
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" onClick={onAnalyzeDemand} disabled={busy} className="btn-panel btn-panel--teal">
-            Проанализировать спрос
-          </button>
-          <button type="button" onClick={onResetDemand} disabled={busy} className="btn-panel btn-panel--ghost">
-            Сбросить к 1.0
-          </button>
+        <p className="panel-desc">Анализирует последние 3 дня и меняет коэффициенты спроса для будущих симуляций.</p>
+        <div className="inline-form">
+          <button type="button" onClick={onAnalyzeDemand} disabled={busy} className="btn-game btn-game--green">Проанализировать спрос</button>
+          <button type="button" onClick={onResetDemand} disabled={busy} className="btn-game btn-game--ghost">Сбросить к 1.0</button>
         </div>
 
         {demandResult && (
-          <div className="mt-3 rounded-xl bg-white/70 p-3 text-xs ring-1 ring-[rgba(120,85,35,.14)]">
-            <div className="font-bold">{demandResult.applied ? "Анализ применён" : "Анализ не применён"}</div>
-            <div className="text-[#6a563b]">{demandResult.reason}</div>
+          <div className="result-card">
+            <div className="result-card__title">{demandResult.applied ? "Анализ применён" : "Анализ не применён"}</div>
+            <div className="panel-desc">{demandResult.reason}</div>
           </div>
         )}
 
-        <div className="mt-3 space-y-1.5">
-          {(demandCoeffs.length > 0
-            ? demandCoeffs
-            : []
-          ).map((c: any) => (
-            <div key={c.productId} className="flex items-center justify-between gap-2 rounded-xl border border-[rgba(120,85,35,.15)] bg-white/60 px-3 py-2 text-xs">
-              <div>
-                <div className="font-semibold">{c.productName}</div>
-                <div className="text-[#8a765c]">Коэффициент спроса: x{Number(c.demandCoefficient ?? 1).toFixed(2)}</div>
+        <div className="demand-list">
+          {demandCoeffs.map((c: any) => {
+            const coeff = Number(c.demandCoefficient ?? 1);
+            const salePrice = priceByProductId.get(c.productId);
+            return (
+              <div key={c.productId} className="demand-row">
+                <div>
+                  <div className="demand-row__name">{c.productName}</div>
+                  <div className="demand-row__meta">
+                    Коэффициент: x{coeff.toFixed(2)} · Цена продажи: {priceText(salePrice)}
+                  </div>
+                </div>
+                <span className={demandPillClass(coeff)}>
+                  {demandLabel(coeff)}
+                </span>
               </div>
-              <span
-                className={`font-bold ${
-                  Number(c.demandCoefficient ?? 1) > 1 ? "text-emerald-700" : Number(c.demandCoefficient ?? 1) < 1 ? "text-amber-700" : "text-[#8a765c]"
-                }`}
-              >
-                {Number(c.demandCoefficient ?? 1) > 1 ? "выше" : Number(c.demandCoefficient ?? 1) < 1 ? "ниже" : "норма"}
-              </span>
-            </div>
-          ))}
-          {demandCoeffs.length === 0 && (
-            <div className="rounded-xl border border-dashed border-[rgba(120,85,35,.25)] px-3 py-2 text-xs text-[#7b6a54]">
-              Пока нет данных анализа — коэффициенты по умолчанию 1.0.
-            </div>
-          )}
+            );
+          })}
+          {demandCoeffs.length === 0 && <div className="empty-state empty-state--small">Коэффициенты по умолчанию 1.0.</div>}
         </div>
 
         {demandResult?.items?.length > 0 && (
-          <div className="mt-3">
-            <div className="text-xs font-bold uppercase tracking-wide text-[#8a765c]">Результат последнего анализа</div>
-            <div className="mt-2 space-y-2">
+          <div className="result-card">
+            <div className="result-card__title">Результат анализа</div>
+            <div className="demand-list">
               {demandResult.items.map((it: any) => (
-                <div key={it.productId} className="rounded-xl bg-white/70 px-3 py-2 text-xs ring-1 ring-[rgba(120,85,35,.12)]">
-                  <div className="text-sm font-bold">
-                    {it.productName}: {Number(it.previousCoefficient).toFixed(2)} → {Number(it.demandCoefficient).toFixed(2)}
-                  </div>
-                  <div className="text-[#6a563b]">
-                    Продано за окно: {it.soldQtyLastWindow} (ср. {it.avgSoldQty}) {it.ratio !== null ? `• ratio ${it.ratio}` : ""}
-                  </div>
-                  <div className="text-[#8a765c]">{it.reason}</div>
+                <div key={it.productId} className="demand-row demand-row--stack">
+                  <div className="demand-row__name">{it.productName}: {Number(it.previousCoefficient).toFixed(2)} → {Number(it.demandCoefficient).toFixed(2)}</div>
+                  <div className="demand-row__meta">Продано: {it.soldQtyLastWindow} (ср. {it.avgSoldQty}) {it.ratio !== null ? `· ratio ${it.ratio}` : ""}</div>
+                  <div className="demand-row__meta">{it.reason}</div>
                 </div>
               ))}
             </div>
@@ -231,15 +162,13 @@ export function GrowthPanel({
         )}
 
         {demandLogs.length > 0 && (
-          <div className="mt-3">
-            <div className="text-xs font-bold uppercase tracking-wide text-[#8a765c]">Последние изменения</div>
-            <div className="mt-2 space-y-2">
+          <div className="result-card">
+            <div className="result-card__title">Последние изменения</div>
+            <div className="demand-list">
               {demandLogs.slice(0, 5).map((l: any) => (
-                <div key={l.id} className="rounded-xl bg-white/70 px-3 py-2 text-xs ring-1 ring-[rgba(120,85,35,.12)]">
-                  <div className="font-semibold">
-                    {l.product?.name ?? "Товар"}: {Number(l.previousCoefficient).toFixed(2)} → {Number(l.newCoefficient).toFixed(2)}
-                  </div>
-                  <div className="text-[#6a563b]">{l.reason}</div>
+                <div key={l.id} className="demand-row demand-row--stack">
+                  <div className="demand-row__name">{l.product?.name ?? "Товар"}: {Number(l.previousCoefficient).toFixed(2)} → {Number(l.newCoefficient).toFixed(2)}</div>
+                  <div className="demand-row__meta">{l.reason}</div>
                 </div>
               ))}
             </div>

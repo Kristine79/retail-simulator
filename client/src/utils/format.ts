@@ -38,3 +38,38 @@ export const expenseLabels: Record<string, string> = {
   MARKETING: "Маркетинг",
   OTHER: "Другое",
 };
+
+const stageNames: Record<string, string> = {
+  KIOSK: "Ларёк",
+  STORE: "Магазин",
+  CHAIN: "Торговая сеть",
+};
+
+export function localizeOperationDescription(description: string): string {
+  if (!description) return description;
+  return description.replace(/Переход уровня:\s*([A-Z_]+)\s*->\s*([A-Z_]+)/g, (_m, from: string, to: string) => {
+    const fromLabel = stageNames[from] ?? from;
+    const toLabel = stageNames[to] ?? to;
+    return `Переход уровня: ${fromLabel} → ${toLabel}`;
+  });
+}
+
+export function amountToneClass(type: string, amount: string | number | bigint): string {
+  const value = typeof amount === "bigint" ? amount : BigInt(String(amount || "0"));
+  if (value === 0n) return "amount-neutral";
+  if (type === "SALE") return "amount-positive";
+  if (type === "PURCHASE" || type === "OPERATING_EXPENSE" || type === "OWNER_WITHDRAWAL" || type === "AUTOMATION_PURCHASE") return "amount-negative";
+  if (type === "OPENING_BALANCE" || type === "INITIAL_STOCK") return "amount-neutral";
+  // Fallback: infer by sign
+  return value < 0n ? "amount-negative" : "amount-positive";
+}
+
+export function formatSignedMoney(kopecks: string | number | bigint, type: string): string {
+  const value = typeof kopecks === "bigint" ? kopecks : BigInt(String(kopecks || "0"));
+  const abs = formatMoney(value < 0n ? -value : value);
+  if (value === 0n) return formatMoney(0n);
+  if (type === "SALE") return `+${abs}`;
+  if (type === "PURCHASE" || type === "OPERATING_EXPENSE" || type === "OWNER_WITHDRAWAL" || type === "AUTOMATION_PURCHASE") return `-${abs}`;
+  if (value < 0n) return `-${abs}`;
+  return `+${abs}`;
+}

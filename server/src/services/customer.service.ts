@@ -39,9 +39,17 @@ export async function getNextCustomerVisit(storeId: string, gameId: string) {
     prisma.adaptationParameter.findMany({ where: { storeId }, select: { productId: true, demandCoefficient: true } }),
   ]);
   const coeffByProduct = new Map(coeffs.map((c) => [c.productId, c.demandCoefficient]));
-  const products = inventoryProducts.map((i) => ({ product: i.product, demandCoefficient: coeffByProduct.get(i.productId) ?? 1.0 }));
+  const isTestArtifact = (name: string, category?: string | null) => {
+    const n = String(name ?? "");
+    const c = String(category ?? "");
+    if (c.toUpperCase() === "TEST") return true;
+    return /^(P\d+[A-Z]?_[A-Z0-9_]+|ADAPT_[A-Z]_|AUTO_[A-Z0-9_]+)/.test(n);
+  };
+  const products = inventoryProducts
+    .filter((i) => !isTestArtifact(i.product.name, i.product.category))
+    .map((i) => ({ product: i.product, demandCoefficient: coeffByProduct.get(i.productId) ?? 1.0 }));
   if (customers.length === 0) throw new AppError(400, "NO_CUSTOMERS", "В игре нет покупателей");
-  if (products.length === 0) throw new AppError(400, "NO_PRODUCTS", "Нет активных товаров");
+  if (products.length === 0) throw new AppError(400, "NO_PRODUCTS", "Нет активных товаров для продажи");
 
   const customer = pickRandom(customers);
   const picked = pickRandomWeighted(products, (p) => p.demandCoefficient);

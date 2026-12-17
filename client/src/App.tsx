@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
-import { api } from "./services/api";
+import { useEffect, useRef, useState } from "react";
+import { api as realApi } from "./services/api";
+import { demoApi, resetDemoState } from "./demo/demoApi";
+import { DEMO_MODE_KEY, type DemoMode } from "./demo/keys";
 import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, SimulationResult } from "./types/game";
-import { formatDate, formatMoney, opTypeLabels, toKopecks } from "./utils/format";
+import { amountToneClass, formatDate, formatMoney, formatSignedMoney, localizeOperationDescription, opTypeLabels, toKopecks } from "./utils/format";
 import { runIdempotent } from "./utils/idempotency";
 import { StoreScene, type SceneFlash } from "./components/StoreScene";
 import { EventFeed } from "./components/EventFeed";
@@ -9,9 +11,11 @@ import { AssortmentPanel } from "./components/AssortmentPanel";
 import { MoneyPanel } from "./components/MoneyPanel";
 import { AutomationPanel } from "./components/AutomationPanel";
 import { GrowthPanel } from "./components/GrowthPanel";
+import { OnboardingTour, type TourStepId } from "./components/OnboardingTour";
 
 type Tab = "shop" | "finance" | "history";
 type DockTab = "assortment" | "money" | "growth" | "automation";
+type MobileView = "hall" | "goods" | "finance" | "history";
 
 const dockTabs: { id: DockTab; label: string; icon: string }[] = [
   { id: "assortment", label: "Ассортимент", icon: "🧺" },
@@ -21,6 +25,18 @@ const dockTabs: { id: DockTab; label: string; icon: string }[] = [
 ];
 
 export function App() {
+  const [mode, setMode] = useState<DemoMode>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const q = params.get("mode");
+      if (q === "normal") return "normal";
+      if (q === "demo") return "demo";
+      return "demo"; // default for local test/demo launch
+    } catch {
+      return "demo";
+    }
+  });
+  const api = mode === "demo" ? demoApi : realApi;
   const [game, setGame] = useState<Game | null>(null);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [visit, setVisit] = useState<CustomerVisit | null>(null);
@@ -35,12 +51,18 @@ export function App() {
   const [opQuery, setOpQuery] = useState("");
   const [tab, setTab] = useState<Tab>("shop");
   const [dockTab, setDockTab] = useState<DockTab>("assortment");
+  const [mobileView, setMobileView] = useState<MobileView>("hall");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileKpiOpen, setMobileKpiOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [activeTip, setActiveTip] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [sceneFlash, setSceneFlash] = useState<SceneFlash | null>(null);
+  const [tourStep, setTourStep] = useState<TourStepId | null>(null);
+  const tourStartedRef = useRef(false);
 
   const [buyQty, setBuyQty] = useState<Record<string, number>>({});
   const [priceEdit, setPriceEdit] = useState<Record<string, string>>({});
@@ -61,12 +83,36 @@ export function App() {
   const [demandResult, setDemandResult] = useState<any | null>(null);
   const [progressionStatus, setProgressionStatus] = useState<any | null>(null);
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
+  const [focusProductId, setFocusProductId] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const selectedStoreIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    selectedStoreIdRef.current = selectedStoreId;
+  }, [selectedStoreId]);
 
   const store = game?.stores?.find((s) => s.id === selectedStoreId) ?? game?.stores?.[0] ?? null;
 
   const notify = (kind: "ok" | "err", text: string) => {
     setNotice({ kind, text });
     window.setTimeout(() => setNotice(null), 3500);
+  };
+
+  const startTour = () => {
+    setHelpOpen(false);
+    setMobileMenuOpen(false);
+    setTab("shop");
+    setMobileView("goods");
+    setDockTab("assortment");
+    setTourStep(1);
+  };
+  const completeTour = () => {
+    try { localStorage.setItem("tutorial_completed", "true"); } catch {}
+    setTourStep(null);
+  };
+  const skipTour = () => {
+    try { localStorage.setItem("tutorial_completed", "true"); } catch {}
+    setTourStep(null);
   };
 
   const flashScene = (kind: SceneFlash["kind"], text: string) => {
@@ -76,63 +122,133 @@ export function App() {
   };
 
   async function loadAll(nextPage = opPage, nextType = opType, nextQuery = opQuery, storeIdOverride?: string | null) {
+    const seq = ++loadSeqRef.current;
     const g = (await api.getGame()).game;
+    if (seq !== loadSeqRef.current) return;
     setGame(g);
-    const storeId = (storeIdOverride && g.stores.some(s => s.id === storeIdOverride))
+
+    const currentSelectedStoreId = selectedStoreIdRef.current;
+    const storeId = (storeIdOverride && g.stores.some((s) => s.id === storeIdOverride))
       ? storeIdOverride
       : (storeIdOverride === null)
         ? g.stores[0]?.id
-        : (selectedStoreId && g.stores.some(s => s.id === selectedStoreId))
-          ? selectedStoreId
+        : (currentSelectedStoreId && g.stores.some((s) => s.id === currentSelectedStoreId))
+          ? currentSelectedStoreId
           : g.stores[0]?.id;
-    if (!storeId) return;
+
+    if (!storeId) {
+      selectedStoreIdRef.current = null;
+      setSelectedStoreId(null);
+      setInventory([]);
+      setVisits([]);
+      setVisit(null);
+      setOperations([]);
+      setRecentOps([]);
+      setFinance(null);
+      return;
+    }
+
+    selectedStoreIdRef.current = storeId;
     setSelectedStoreId(storeId);
-    const [invRes, fin, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes, progressionRes, recentOpsRes] = await Promise.all([
+
+    const [invRes, finRes, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes, progressionRes, recentOpsRes] = await Promise.allSettled([
       api.getInventory(storeId, g.id),
       api.getFinance(g.id, storeId),
       api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: 12, type: nextType || undefined, q: nextQuery || undefined }),
       api.getVisits(storeId, g.id),
-      api.getAutomationRules(storeId, g.id).catch(() => ({ rules: [] as AutomationRule[] })),
-      api.getAutomationLogs(storeId, g.id, 10).catch(() => ({ logs: [] as AutomationLog[] })),
-      api.getDemandCoefficients(storeId, g.id).catch(() => ({ coefficients: [], logs: [] as any[] })),
-      api.getProgression(g.id).catch(() => ({ status: null })),
-      api.getOperations({ gameId: g.id, storeId, page: 1, limit: 8 }).catch(() => ({ items: [] as Operation[] })),
+      api.getAutomationRules(storeId, g.id),
+      api.getAutomationLogs(storeId, g.id, 10),
+      api.getDemandCoefficients(storeId, g.id),
+      api.getProgression(g.id),
+      api.getOperations({ gameId: g.id, storeId, page: 1, limit: 8 }),
     ]);
-    setInventory(invRes.inventory);
+
+    if (seq !== loadSeqRef.current) return;
+
+    // If the selected store disappeared from this game (e.g. reset/recreated stores), recover to the first store.
+    const storeMissing =
+      (invRes.status === "rejected" && (invRes.reason as any)?.code === "STORE_NOT_FOUND") ||
+      (finRes.status === "rejected" && (finRes.reason as any)?.code === "STORE_NOT_FOUND") ||
+      (opsRes.status === "rejected" && (opsRes.reason as any)?.code === "STORE_NOT_FOUND");
+    if (storeMissing && storeIdOverride !== null && g.stores[0]?.id && g.stores[0].id !== storeId) {
+      return loadAll(nextPage, nextType, nextQuery, g.stores[0].id);
+    }
+
+    const firstCriticalError = [invRes, finRes, opsRes, visitsRes].find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (firstCriticalError) {
+      throw firstCriticalError.reason;
+    }
+
+    const inv = (invRes as PromiseFulfilledResult<{ inventory: InventoryItem[] }>).value.inventory;
+    const fin = (finRes as PromiseFulfilledResult<FinanceSummary>).value;
+    const ops = (opsRes as PromiseFulfilledResult<{ items: Operation[]; total: number; page: number; pages: number }>).value;
+    const visitsData = (visitsRes as PromiseFulfilledResult<{ visits: CustomerVisit[] }>).value;
+    const autoRules = autoRulesRes.status === "fulfilled" ? autoRulesRes.value.rules : [] as AutomationRule[];
+    const autoLogs = autoLogsRes.status === "fulfilled" ? autoLogsRes.value.logs : [] as AutomationLog[];
+    const demand = demandRes.status === "fulfilled" ? demandRes.value : { coefficients: [], logs: [] as any[] };
+    const progression = progressionRes.status === "fulfilled" ? progressionRes.value : { status: null };
+    const recent = recentOpsRes.status === "fulfilled" ? recentOpsRes.value.items : [] as Operation[];
+
+    setInventory(inv);
     setFinance(fin);
-    setOperations(opsRes.items);
-    setOpTotal(opsRes.total);
-    setOpPage(opsRes.page);
-    setOpPages(Math.max(1, opsRes.pages));
-    setRecentOps(recentOpsRes.items);
-    setVisits(visitsRes.visits);
-    const waiting = visitsRes.visits.find(v => v.status === "WAITING") || null;
+    setOperations(ops.items);
+    setOpTotal(ops.total);
+    setOpPage(ops.page);
+    setOpPages(Math.max(1, ops.pages));
+    setRecentOps(recent);
+    setVisits(visitsData.visits);
+    const waiting = visitsData.visits.find((v) => v.status === "WAITING") || null;
     setVisit(waiting);
-    setAutomationRules(autoRulesRes.rules);
-    setAutomationLogs(autoLogsRes.logs);
-    setDemandCoeffs(((demandRes as any).coefficients) ?? []);
-    setDemandLogs(((demandRes as any).logs) ?? []);
-    setProgressionStatus((progressionRes as any)?.status ?? null);
+    setAutomationRules(autoRules);
+    setAutomationLogs(autoLogs);
+    setDemandCoeffs(((demand as any).coefficients) ?? []);
+    setDemandLogs(((demand as any).logs) ?? []);
+    setProgressionStatus((progression as any)?.status ?? null);
     setAutoDraft((prev) => {
       const next = { ...prev };
-      for (const rule of autoRulesRes.rules) {
+      for (const rule of autoRules) {
         next[rule.productId] = { enabled: rule.isEnabled, minimumStock: rule.minimumStock, orderQuantity: rule.orderQuantity };
       }
-      for (const inv of invRes.inventory) {
-        if (!next[inv.productId]) next[inv.productId] = { enabled: false, minimumStock: 2, orderQuantity: 5 };
+      for (const item of inv) {
+        if (!next[item.productId]) next[item.productId] = { enabled: false, minimumStock: 2, orderQuantity: 5 };
       }
       return next;
     });
   }
 
   useEffect(() => {
+    try { localStorage.setItem(DEMO_MODE_KEY, mode); } catch {}
+  }, [mode]);
+
+  useEffect(() => {
+    let cancelled = false;
     (async () => {
-      try { setLoading(true); await loadAll(1, "", ""); }
-      catch (e: any) { notify("err", e.message || "Не удалось загрузить игру"); }
-      finally { setLoading(false); }
+      try {
+        setLoading(true);
+        await loadAll(1, "", "", null);
+      } catch (e: any) {
+        if (!cancelled) notify("err", e.message || "Не удалось загрузить игру");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     })();
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [mode]);
+
+  useEffect(() => {
+    if (loading || !game || tourStartedRef.current) return;
+    tourStartedRef.current = true;
+    try {
+      if (!localStorage.getItem("tutorial_completed")) setTourStep(1);
+    } catch {}
+  }, [loading, game]);
+
+  useEffect(() => {
+    if (tourStep === 1 || tourStep === 2) { setTab("shop"); setMobileView("goods"); setDockTab("assortment"); }
+    if (tourStep === 3) { setTab("shop"); setMobileView("hall"); }
+    if (tourStep === 4) { setTab("shop"); setMobileView("hall"); }
+  }, [tourStep]);
 
   const act = async (fn: () => Promise<void>) => {
     try { setBusy(true); await fn(); } catch (e: any) { notify("err", e.message || "Ошибка"); } finally { setBusy(false); }
@@ -186,13 +302,16 @@ export function App() {
     if (res.sale && res.unmetDemand) {
       flashScene("info", `Частично: продано ${res.unmetDemand.servedQty} шт., не хватило ${res.unmetDemand.unmetQty}`);
       notify("ok", `Частично обслужено: продано ${res.unmetDemand.servedQty}, не хватило ${res.unmetDemand.unmetQty} (упущенный спрос зафиксирован)`);
+      if (tourStep === 3) setTourStep(4);
     } else if (res.sale) {
       const total = res.sale.totalAmount ? `+${formatMoney(res.sale.totalAmount)}` : `×${res.sale.items[0].quantity}`;
       flashScene("sale", `Продажа: ${visit.product.name} ${total}`);
       notify("ok", `Продажа проведена: ${visit.product.name} x${res.sale.items[0].quantity}`);
+      if (tourStep === 3) setTourStep(4);
     } else {
       flashScene("unmet", `Нет в наличии: ${visit.product.name} — упущенный спрос`);
       notify("err", `Покупатель ушёл: ${visit.product.name} нет в наличии (упущенный спрос зафиксирован)`);
+      if (tourStep === 3) setTourStep(4);
     }
   });
 
@@ -205,14 +324,32 @@ export function App() {
     await loadAll();
     flashScene("info", `Поставка: ${itemName} ×${qty} • списано ${formatMoney(res.operation.amount)}`);
     notify("ok", `Закупка проведена. Списано ${formatMoney(res.operation.amount)}`);
+    if (tourStep === 1) setTourStep(2);
+  });
+
+  const handlePurchaseMissing = () => act(async () => {
+    if (!store || !game) return;
+    const missing = inventory.filter((i) => i.quantity <= 0);
+    if (missing.length === 0) {
+      notify("ok", "Все позиции уже в наличии");
+      return;
+    }
+    const items = missing.map((i) => ({ productId: i.productId, quantity: Math.max(1, Math.floor(Number(buyQty[i.productId] ?? 5)) || 1) }));
+    const body = { gameId: game.id, storeId: store.id, items };
+    const res = await runIdempotent("purchase-missing", body, (key) => api.purchase(body, key));
+    await loadAll();
+    flashScene("info", `Дозакупка: ${items.length} поз. • списано ${formatMoney(res.operation.amount)}`);
+    notify("ok", `Дозакуплено позиций: ${items.length}. Списано ${formatMoney(res.operation.amount)}`);
   });
 
   const handlePriceSave = (productId: string) => act(async () => {
-    const raw = priceEdit[productId];
+    const item = inventory.find((i) => i.productId === productId);
+    const raw = priceEdit[productId] ?? (item ? (Number(item.product.sellingPrice) / 100).toFixed(2) : "");
     if (!raw) return;
     await api.updateProductPrice(productId, toKopecks(raw));
     await loadAll();
     notify("ok", "Цена обновлена");
+    if (tourStep === 2) setTourStep(3);
   });
 
   const handleExpense = () => act(async () => {
@@ -313,12 +450,39 @@ export function App() {
   if (!game || !store) return <div className="p-8 text-rose-700">Игра не найдена. Проверьте backend/API.</div>;
 
   const totalStock = inventory.reduce((a, i) => a + i.quantity, 0);
+  const outOfStockCount = inventory.filter((i) => i.quantity <= 0).length;
   const netProfit = finance?.metrics.netProfit ?? "0";
   const conditions = progressionStatus?.conditions ?? [];
   const metCount = conditions.filter((c: any) => c.met).length;
   const progressPct = conditions.length > 0 ? Math.round((metCount / conditions.length) * 100) : 100;
   const stageLabel = progressionStatus?.currentStageLabel ?? (game.currentStage === "STORE" ? "Магазин" : game.currentStage === "CHAIN" ? "Торговая сеть" : "Ларёк");
   const stageReady = !!progressionStatus?.canUpgrade || !!progressionStatus?.canOpenBranch;
+  const lastFeedEvent = (() => {
+    const items: { text: string; tone: string; at: string }[] = [];
+    for (const v of visits) {
+      const product = v.product?.name ?? "Товар";
+      const name = v.customer?.name ?? "Покупатель";
+      if (v.status === "SERVED") items.push({ text: `✅ ${name} купил(а) ${product}`, tone: "sale", at: v.createdAt });
+      else if (v.status === "PARTIALLY_SERVED") items.push({ text: `⚠️ ${name}: частично ${product}`, tone: "unmet", at: v.createdAt });
+      else if (v.status === "LEFT_UNMET") items.push({ text: `❌ ${name}: нет ${product}`, tone: "unmet", at: v.createdAt });
+      else if (v.status === "WAITING") items.push({ text: `🧍 ${name} у прилавка`, tone: "info", at: v.createdAt });
+    }
+    for (const log of automationLogs) items.push({ text: `🤖 Автозаказ: ${log.rule?.product?.name ?? "Товар"}`, tone: "auto", at: log.createdAt });
+    for (const op of recentOps) {
+      if (!["PURCHASE", "AUTOMATION_PURCHASE", "OPERATING_EXPENSE", "OWNER_WITHDRAWAL"].includes(op.type)) continue;
+      const label = opTypeLabels[op.type] ?? op.type;
+      items.push({ text: `${op.type === "PURCHASE" || op.type === "AUTOMATION_PURCHASE" ? "📦" : "💸"} ${label}`, tone: "info", at: op.createdAt });
+    }
+    items.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+    return items[0] ?? null;
+  })();
+
+  const goMobile = (view: MobileView) => {
+    setMobileView(view);
+    if (view === "hall" || view === "goods") setTab("shop");
+    else setTab(view);
+    if (view !== "hall" && view !== "goods") refresh();
+  };
 
   return (
     <div className="game-shell">
@@ -329,7 +493,31 @@ export function App() {
               <div className="brand-mark" aria-hidden="true">🏪</div>
               <div>
                 <div className="brand-title">Retail Simulator</div>
-                <div className="brand-sub">От ларька до торговой сети</div>
+                <div className="brand-sub">От ларька до торговой сети{mode === "demo" ? " · Демо-режим" : ""}</div>
+              </div>
+            </div>
+
+            <div className="hud-mobile-actions">
+              <button type="button" onClick={handleAdvanceDay} disabled={busy} className="hud-btn hud-btn--gold hud-btn--mobile-day" aria-label="Следующий день" data-tour="next-day">
+                <span aria-hidden="true">☀️</span><span className="hud-btn__label">День</span>
+              </button>
+              <div className="mobile-menu-wrap">
+                <button type="button" className="hud-btn hud-btn--ghost hud-btn--menu" aria-label="Меню" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((v) => !v)}>⋮</button>
+                {mobileMenuOpen && (
+                  <div className="mobile-menu" role="menu">
+                    <button type="button" role="menuitem" className="mobile-menu__item" onClick={() => { setHelpOpen(true); setMobileMenuOpen(false); }}>Как играть</button>
+                    <button type="button" role="menuitem" className="mobile-menu__item mobile-menu__item--danger" onClick={() => { setMobileMenuOpen(false); void act(async () => {
+                      if (!game) return;
+                      if (!confirm("Начать новую игру? Текущий прогресс будет сброшен.")) return;
+                      await api.resetGame(game.id);
+                      setSelectedStoreId(null);
+                      setInventory([]); setVisit(null); setVisits([]); setOperations([]); setRecentOps([]);
+                      setAutomationRules([]); setAutomationLogs([]); setProgressionStatus(null);
+                      setDemandCoeffs([]); setDemandLogs([]); setDemandResult(null);
+                      await loadAll(1, "", "", null); notify("ok", "Новая игра начата");
+                    }); }}>Новая игра</button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -338,25 +526,73 @@ export function App() {
                 <div className="hud-stat__label">День</div>
                 <div className="hud-stat__value">{game.currentDay}</div>
               </div>
-              <div className="hud-stat hud-stat--balance">
-                <div className="hud-stat__label">Баланс <button type="button" className="info-dot info-dot--dark" aria-label="Подсказка: баланс" onClick={() => setActiveTip('balance')}>i</button></div>
+              <button type="button" className="hud-stat hud-stat--balance hud-stat--tap" onClick={() => setMobileKpiOpen((v) => !v)} aria-expanded={mobileKpiOpen} aria-label="Баланс. Нажмите, чтобы показать детали">
+                <div className="hud-stat__label">Баланс <span className="hud-stat__caret" aria-hidden="true">▾</span></div>
                 <div className="hud-stat__value">{formatMoney(game.balance)}</div>
-              </div>
-              <div className="hud-stat">
-                <div className="hud-stat__label">Выручка <button type="button" className="info-dot info-dot--dark" aria-label="Подсказка: выручка" onClick={() => setActiveTip('revenue')}>i</button></div>
+              </button>
+              <div className="hud-stat hud-stat--desktop-only">
+                <div className="hud-stat__label">Выручка <button type="button" className="info-dot info-dot--dark" aria-label="Подсказка: выручка" onClick={(e) => { e.stopPropagation(); setActiveTip('revenue'); }}>i</button></div>
                 <div className="hud-stat__value">{formatMoney(finance?.metrics.revenue ?? "0")}</div>
               </div>
-              <div className="hud-stat">
-                <div className="hud-stat__label">Чистая прибыль <button type="button" className="info-dot info-dot--dark" aria-label="Подсказка: прибыль" onClick={() => setActiveTip('profit')}>i</button></div>
+              <div className="hud-stat" data-tour="profit">
+                <div className="hud-stat__label">Прибыль <button type="button" className="info-dot info-dot--dark hud-stat__info-desktop" aria-label="Подсказка: прибыль" onClick={(e) => { e.stopPropagation(); setActiveTip('profit'); }}>i</button></div>
                 <div className={`hud-stat__value ${BigInt(netProfit) < 0n ? "is-bad" : ""}`}>{formatMoney(netProfit)}</div>
               </div>
-              <div className="hud-stat hud-stat--compact">
-                <div className="hud-stat__label">На полках</div>
+              <div className="hud-stat hud-stat--compact hud-stat--desktop-only">
+                <div className="hud-stat__label">На складе</div>
                 <div className="hud-stat__value">{totalStock} шт.</div>
               </div>
             </div>
 
-            <div className="hud-actions">
+            {mobileKpiOpen && (
+              <div className="mobile-kpi-drawer">
+                <div className="mobile-kpi-drawer__item"><span>Выручка</span><strong>{formatMoney(finance?.metrics.revenue ?? "0")}</strong></div>
+                <div className="mobile-kpi-drawer__item"><span>На складе</span><strong>{totalStock} шт.</strong></div>
+                <div className="mobile-kpi-drawer__item"><span>Продаж</span><strong>{finance?.metrics.salesCount ?? 0}</strong></div>
+              </div>
+            )}
+
+            <div className="hud-top__status">
+              <div className={`stage-pill ${stageReady ? "stage-pill--ready" : ""}`} aria-label={`Этап: ${stageLabel}. Прогресс ${progressPct}%`}>
+                <span className="stage-pill__dot" aria-hidden="true" />
+                <span>
+                  <span className="stage-pill__label">Этап: {stageLabel}</span>
+                  <span className="stage-pill__sub">{stageReady ? "Доступно развитие" : `Прогресс ${progressPct}%`}</span>
+                </span>
+                <span className="stage-progress" aria-hidden="true"><span style={{ width: `${progressPct}%` }} /></span>
+              </div>
+              <span className="points-chip points-chip--dark" title="Количество продаж (обслуженных визитов)">
+                <span aria-hidden="true">⭐</span> {finance?.metrics.salesCount ?? 0} продаж
+              </span>
+            </div>
+          </div>
+
+          <div className="hud-nav">
+            <nav className="nav-tabs" aria-label="Основные разделы">
+              {([
+                { k: "shop" as Tab, label: "Магазин", icon: "🏪" },
+                { k: "finance" as Tab, label: "Финансы", icon: "📊" },
+                { k: "history" as Tab, label: "История", icon: "🧾" },
+              ]).map((t) => (
+                <button
+                  key={t.k}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === t.k}
+                  className={`nav-tab ${tab === t.k ? "is-active" : ""}`}
+                  onClick={() => {
+                    setTab(t.k);
+                    if (t.k === "shop") setMobileView("hall");
+                    else setMobileView(t.k);
+                    if (t.k !== "shop") refresh();
+                  }}
+                >
+                  <span aria-hidden="true">{t.icon}</span> {t.label}
+                </button>
+              ))}
+            </nav>
+
+            <div className="hud-nav__right">
               <label className="store-picker">
                 <span className="sr-only">Торговая точка</span>
                 <select
@@ -368,20 +604,28 @@ export function App() {
                 >
                   {(game.stores ?? []).map((st) => (
                     <option key={st.id} value={st.id}>
-                      {st.type === "BRANCH" ? "🏬" : "🏪"} {st.name} ({st.type === "BRANCH" ? "филиал" : st.type === "SHOP" ? "магазин" : "ларёк"})
+                      {st.type === "BRANCH" ? "📍" : "🏪"} {st.name} ({st.type === "BRANCH" ? "филиал" : st.type === "SHOP" ? "магазин" : "ларёк"})
                     </option>
                   ))}
                 </select>
               </label>
-              <button type="button" onClick={() => setHelpOpen(true)} disabled={busy} className="hud-btn hud-btn--ghost" title="Как играть">
-                Как играть
-              </button>
-              <button type="button" onClick={handleAdvanceDay} disabled={busy} className="hud-btn hud-btn--gold">
+              <button type="button" onClick={handleAdvanceDay} disabled={busy} className="hud-btn hud-btn--gold hud-btn--desktop-only" data-tour="next-day">
                 Следующий день
               </button>
-              <button type="button" onClick={refresh} disabled={busy} className="hud-btn hud-btn--ghost">
-                Обновить
+              <button type="button" onClick={() => setHelpOpen(true)} disabled={busy} className="hud-btn hud-btn--ghost hud-btn--desktop-only" title="Как играть">
+                Как играть
               </button>
+              {mode !== "demo" && (
+                <button
+                  type="button"
+                  onClick={() => { setMode("demo"); setSelectedStoreId(null); setLoading(true); notify("ok","Демо-режим включён"); }}
+                  disabled={busy}
+                  className="hud-btn hud-btn--ghost hud-btn--desktop-only"
+                  title="Включить демонстрационный режим"
+                >
+                  Демо-режим
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => act(async () => {
@@ -394,80 +638,21 @@ export function App() {
                   setVisits([]);
                   setOperations([]);
                   setRecentOps([]);
-                  setOpTotal(0);
-                  setOpPage(1);
-                  setOpPages(1);
-                  setOpType("");
-                  setOpQuery("");
-                  setSelectedOp(null);
                   setAutomationRules([]);
                   setAutomationLogs([]);
+                  setProgressionStatus(null);
                   setDemandCoeffs([]);
                   setDemandLogs([]);
                   setDemandResult(null);
-                  setSimResult(null);
-                  setAutoDraft({});
-                  setBuyQty({});
-                  setPriceEdit({});
-                  setSceneFlash(null);
-                  setDockTab("assortment");
-                  setTab("shop");
                   await loadAll(1, "", "", null);
-                  notify("ok", "Новая игра создана");
+                  notify("ok", "Новая игра начата");
                 })}
                 disabled={busy}
-                className="hud-btn hud-btn--danger"
+                className="hud-btn hud-btn--danger hud-btn--desktop-only"
+                title="Сбросить прогресс и начать заново"
               >
                 Новая игра
               </button>
-            </div>
-          </div>
-
-          <div className="hud-nav">
-            <div className="nav-tabs" role="tablist" aria-label="Разделы игры">
-              {(["shop", "finance", "history"] as Tab[]).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === t}
-                  onClick={() => { setTab(t); if (t !== "shop") refresh(); }}
-                  className={`nav-tab ${tab === t ? "is-active" : ""}`}
-                >
-                  {t === "shop" ? "🏪 Магазин" : t === "finance" ? "📊 Финансы" : "🧾 История"}
-                </button>
-              ))}
-            </div>
-
-            <div className="hud-nav__right">
-              <button
-                type="button"
-                onClick={() => { setTab("shop"); setDockTab("growth"); }}
-                className={`stage-pill ${stageReady ? "stage-pill--ready" : ""}`}
-                title="Открыть развитие и условия перехода"
-              >
-                <span className="stage-pill__icon" aria-hidden="true">
-                  {game.currentStage === "CHAIN" ? "🏙️" : game.currentStage === "STORE" ? "🏬" : "🏪"}
-                </span>
-                <span>
-                  <span className="stage-pill__label">Этап: {stageLabel}</span>
-                  <span className="stage-pill__sub">
-                    {stageReady
-                      ? "Доступно развитие!"
-                      : conditions.length > 0
-                        ? `Условия: ${metCount}/${conditions.length}`
-                        : `${game.stores.length}/${progressionStatus?.maxStores ?? 3} точек`}
-                  </span>
-                </span>
-                {conditions.length > 0 && (
-                  <span className="stage-progress" aria-hidden="true">
-                    <span style={{ width: `${progressPct}%` }} />
-                  </span>
-                )}
-              </button>
-              <span className="points-chip points-chip--dark">
-                {(game.stores?.length ?? 0)}/{progressionStatus?.maxStores ?? 3} точек
-              </span>
             </div>
           </div>
         </header>
@@ -479,8 +664,8 @@ export function App() {
         )}
 
         {tab === "shop" && (
-          <main className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_440px]">
-            <div className="min-w-0 space-y-5">
+          <main className={`mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_440px] shop-layout mobile-view-${mobileView}`}>
+            <div className={`min-w-0 space-y-5 shop-hall-pane ${mobileView === "goods" ? "mobile-hidden" : ""}`}>
               <StoreScene
                 game={game}
                 store={store}
@@ -491,11 +676,18 @@ export function App() {
                 onNextCustomer={handleNextCustomer}
                 onServe={handleServe}
                 onSelectStore={handleSelectStore}
+                onSelectProduct={(productId) => { setDockTab("assortment"); setFocusProductId(productId); setMobileView("goods"); setTab("shop"); }}
               />
-              <EventFeed visits={visits} operations={recentOps} automationLogs={automationLogs} />
+              <div className="mobile-event-ticker" aria-live="polite">
+                <span className="mobile-event-ticker__label">Событие</span>
+                <span className={`mobile-event-ticker__text ${lastFeedEvent ? `is-${lastFeedEvent.tone}` : ""}`}>{lastFeedEvent?.text ?? "Пока событий нет"}</span>
+              </div>
+              <div className="desktop-event-feed">
+                <EventFeed visits={visits} operations={recentOps} automationLogs={automationLogs} />
+              </div>
             </div>
 
-            <aside className="min-w-0">
+            <aside className={`min-w-0 shop-goods-pane ${mobileView === "hall" ? "mobile-hidden" : ""}`}>
               <section className="panel-card dock">
                 <div className="dock-head">
                   <div>
@@ -531,6 +723,9 @@ export function App() {
                       setPriceEdit={setPriceEdit}
                       onPurchase={handlePurchase}
                       onPriceSave={handlePriceSave}
+                      onPurchaseAllMissing={handlePurchaseMissing}
+                      focusProductId={focusProductId}
+                      onFocusHandled={() => setFocusProductId(null)}
                     />
                   )}
                   {dockTab === "money" && (
@@ -568,6 +763,7 @@ export function App() {
                       demandResult={demandResult}
                       onAnalyzeDemand={handleAnalyzeDemand}
                       onResetDemand={handleResetDemand}
+                      inventory={inventory}
                     />
                   )}
                   {dockTab === "automation" && (
@@ -591,49 +787,56 @@ export function App() {
           <main className="mt-5 grid gap-5 xl:grid-cols-2">
             <section className="panel-card">
               <h2 className="text-xl font-extrabold">Финансовая сводка</h2>
-              <p className="panel-desc">Показатели выбранной точки за период. Общий баланс компании — во всех точках сети.</p>
+              <p className="panel-desc">Показатели выбранной точки на сегодня. Общий баланс компании — по всем точкам сети.</p>
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {[
                   ["Текущий баланс", finance.metrics.currentBalance],
                   ["Начальный баланс", finance.metrics.initialBalance],
                   ["Выручка", finance.metrics.revenue],
-                  ["Себестоимость продаж (COGS)", finance.metrics.cogs],
+                  ["Себестоимость продаж", finance.metrics.cogs],
                   ["Валовая прибыль", finance.metrics.grossProfit],
                   ["Операционные расходы", finance.metrics.operatingExpenses],
                   ["Чистая прибыль", finance.metrics.netProfit],
-                  ["Закупки (денежный отток)", finance.metrics.purchasesTotal],
-                  ["Личные изъятия", finance.metrics.withdrawalsTotal],
-                ].map(([label, value]) => (
-                  <div key={label} className="panel-block">
-                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[#8a765c]">{label}</div>
-                    <div className="mt-1 text-lg font-extrabold">{formatMoney(value as string)}</div>
-                  </div>
-                ))}
+                  ["Закупки (денежный поток)", finance.metrics.purchasesTotal],
+                  ["Вывод средств", finance.metrics.withdrawalsTotal],
+                ].map(([label, value]) => {
+                  const isNetProfit = label === "Чистая прибыль";
+                  const isNegative = BigInt(value as string) < 0n;
+                  return (
+                    <div
+                      key={label}
+                      className={`panel-block finance-metric ${isNetProfit ? `finance-metric--profit ${isNegative ? "is-negative" : "is-positive"}` : ""}`}
+                    >
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[#8a765c] finance-metric__label">{label}</div>
+                      <div className={`mt-1 font-extrabold finance-metric__value ${isNetProfit ? "text-2xl" : "text-lg"}`}>{formatMoney(value as string)}</div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
             <section className="panel-card">
-              <h2 className="text-xl font-extrabold">Сверка (ledger)</h2>
-              <p className="mt-1 text-sm text-[#7b6a54]">Сверка общего баланса компании по всем операциям сети. {finance.reconciliation.formula}</p>
+              <h2 className="text-xl font-extrabold">Сверка баланса</h2>
+              <p className="mt-1 text-sm text-[#7b6a54]">Сверка общего баланса компании по всем операциям сети.</p>
               <div className="mt-4 space-y-2 text-sm">
                 {[
                   ["Начальный баланс", finance.reconciliation.openingBalance, "+"],
                   ["Продажи", finance.reconciliation.ledgerRevenue, "+"],
                   ["Закупки", finance.reconciliation.ledgerPurchases, "-"],
                   ["Операционные расходы", finance.reconciliation.ledgerExpenses, "-"],
-                  ["Личные изъятия", finance.reconciliation.ledgerWithdrawals, "-"],
+                  ["Вывод средств", finance.reconciliation.ledgerWithdrawals, "-"],
                 ].map(([label, value, sign]) => (
-                  <div key={label} className="flex items-center justify-between rounded-xl bg-white/60 px-3 py-2 ring-1 ring-[rgba(120,85,35,.12)]">
-                    <span>{sign} {label}</span>
-                    <span className="font-semibold">{formatMoney(value as string)}</span>
+                  <div key={label} className="recon-line flex items-center justify-between gap-3 rounded-xl bg-white/60 px-3 py-2 ring-1 ring-[rgba(120,85,35,.12)]">
+                    <span className="min-w-0 break-words">{sign} {label}</span>
+                    <span className="font-semibold whitespace-nowrap">{formatMoney(value as string)}</span>
                   </div>
                 ))}
                 <div className="border-t border-[rgba(120,85,35,.15)] pt-2" />
-                <div className="flex items-center justify-between px-3 py-2 font-bold">
-                  <span>Ожидаемый баланс</span><span>{formatMoney(finance.reconciliation.expectedBalance)}</span>
+                <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
+                  <span className="min-w-0">Ожидаемый баланс</span><span className="whitespace-nowrap">{formatMoney(finance.reconciliation.expectedBalance)}</span>
                 </div>
-                <div className="flex items-center justify-between px-3 py-2 font-bold">
-                  <span>Фактический баланс</span><span>{formatMoney(finance.reconciliation.actualBalance)}</span>
+                <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
+                  <span className="min-w-0">Фактический баланс</span><span className="whitespace-nowrap">{formatMoney(finance.reconciliation.actualBalance)}</span>
                 </div>
                 <div className={`rounded-xl px-3 py-3 font-bold ${finance.reconciliation.matches ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
                   {finance.reconciliation.matches ? "Сверка сошлась" : "Расхождение! Проверьте операции"}
@@ -646,23 +849,29 @@ export function App() {
         {tab === "history" && (
           <main className="mt-5">
             <section className="panel-card">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-                <div>
-                  <h2 className="text-xl font-extrabold">История операций</h2>
-                  <p className="panel-desc">Всего: {opTotal}. Показаны последние записи с фильтрами.</p>
+              <div className="history-head">
+                <div className="min-w-0 history-head__title">
+                  <div>
+                    <h2 className="text-xl font-extrabold">История операций</h2>
+                    <p className="panel-desc">Всего: {opTotal}. Показаны последние записи с фильтрами.</p>
+                  </div>
+                  <button type="button" className="history-filter-toggle" onClick={() => setMobileFiltersOpen((v) => !v)} aria-expanded={mobileFiltersOpen} aria-controls="history-filters">
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    Фильтр
+                  </button>
                 </div>
-                <div className="history-filters flex flex-wrap gap-2">
+                <div id="history-filters" className={`history-filters ${mobileFiltersOpen ? "is-open" : ""}`}>
                   <input className="game-input history-search" placeholder="Поиск по описанию" value={opQuery} onChange={e => setOpQuery(e.target.value)} aria-label="Поиск по описанию" />
                   <select className="game-input history-type" value={opType} onChange={e => setOpType(e.target.value)} aria-label="Тип операции">
                     <option value="">Все типы</option>
                     {Object.entries(opTypeLabels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                   </select>
-                  <button type="button" onClick={applyHistoryFilter} className="btn-panel btn-panel--dark">Применить</button>
+                  <button type="button" onClick={() => { void applyHistoryFilter(); setMobileFiltersOpen(false); }} className="btn-panel btn-panel--dark history-apply">Применить</button>
                 </div>
               </div>
 
-              <div className="mt-4 overflow-x-auto">
-                <table className="min-w-full text-sm">
+              <div className="mt-4 overflow-x-auto history-table-wrap">
+                <table className="min-w-full text-sm history-table">
                   <thead>
                     <tr className="border-b border-[rgba(120,85,35,.18)] text-left text-[#8a765c]">
                       <th className="py-2 pr-3">День</th>
@@ -677,12 +886,12 @@ export function App() {
                   <tbody>
                     {operations.map(op => (
                       <tr key={op.id} className="border-b border-[rgba(120,85,35,.1)]">
-                        <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{op.gameDay ?? "—"}</td>
+                        <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{op.gameDay ?? "-"}</td>
                         <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{formatDate(op.createdAt)}</td>
                         <td className="py-2 pr-3"><span className="rounded-full bg-[#f1e6d2] px-2 py-1 text-xs font-semibold text-[#4c3a22]">{opTypeLabels[op.type] || op.type}</span></td>
-                        <td className="py-2 pr-3">{op.description}</td>
-                        <td className="py-2 pr-3 font-semibold">{formatMoney(op.amount)}</td>
-                        <td className="py-2 pr-3">{formatMoney(op.balanceAfter)}</td>
+                        <td className="py-2 pr-3 history-desc">{localizeOperationDescription(op.description)}</td>
+                        <td className={`py-2 pr-3 font-semibold whitespace-nowrap ${amountToneClass(op.type, op.amount)}`}>{formatSignedMoney(op.amount, op.type)}</td>
+                        <td className="py-2 pr-3 whitespace-nowrap">{formatMoney(op.balanceAfter)}</td>
                         <td className="py-2 pr-3"><button type="button" onClick={() => setSelectedOp(op)} className="font-semibold text-brand-700 underline">Детали</button></td>
                       </tr>
                     ))}
@@ -690,7 +899,25 @@ export function App() {
                 </table>
               </div>
 
-              <div className="mt-4 flex items-center gap-2">
+              <div className="history-cards">
+                {operations.map((op) => (
+                  <button key={op.id} type="button" className="history-card" onClick={() => setSelectedOp(op)}>
+                    <div className="history-card__left">
+                      <div className="history-card__title">{localizeOperationDescription(op.description)}</div>
+                      <div className="history-card__meta">
+                        <span className="history-card__type">{opTypeLabels[op.type] || op.type}</span>
+                        <span className="history-card__time">День {op.gameDay ?? "-"} · {formatDate(op.createdAt)}</span>
+                      </div>
+                    </div>
+                    <div className="history-card__right">
+                      <div className={`history-card__amount ${amountToneClass(op.type, op.amount)}`}>{formatSignedMoney(op.amount, op.type)}</div>
+                      <div className="history-card__balance">{formatMoney(op.balanceAfter)}</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="mt-4 flex items-center gap-2 flex-wrap">
                 <button type="button" disabled={opPage <= 1 || busy} onClick={() => act(async () => { await loadAll(opPage - 1, opType, opQuery); })} className="btn-mini btn-mini--dark disabled:opacity-50">Назад</button>
                 <span className="text-sm text-[#7b6a54]">Страница {opPage} из {opPages}</span>
                 <button type="button" disabled={opPage >= opPages || busy} onClick={() => act(async () => { await loadAll(opPage + 1, opType, opQuery); })} className="btn-mini btn-mini--dark disabled:opacity-50">Вперёд</button>
@@ -698,17 +925,17 @@ export function App() {
 
               {selectedOp && (
                 <div className="mt-4 rounded-2xl border border-[rgba(120,85,35,.16)] bg-white/60 p-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-3">
                     <h3 className="font-bold">Детали операции</h3>
                     <button type="button" onClick={() => setSelectedOp(null)} className="text-sm text-[#7b6a54] underline">Закрыть</button>
                   </div>
                   <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
                     <div><span className="text-slate-500">ID:</span> {selectedOp.id}</div>
-                    <div><span className="text-slate-500">День:</span> {selectedOp.gameDay ?? "—"}</div>
+                    <div><span className="text-slate-500">День:</span> {selectedOp.gameDay ?? "-"}</div>
                     <div><span className="text-slate-500">Тип:</span> {opTypeLabels[selectedOp.type] || selectedOp.type}</div>
-                    <div><span className="text-slate-500">Сумма:</span> {formatMoney(selectedOp.amount)}</div>
-                    <div><span className="text-slate-500">Баланс до/после:</span> {formatMoney(selectedOp.balanceBefore)} → {formatMoney(selectedOp.balanceAfter)}</div>
-                    <div className="sm:col-span-2"><span className="text-slate-500">Описание:</span> {selectedOp.description}</div>
+                    <div><span className="text-slate-500">Сумма:</span> <span className={amountToneClass(selectedOp.type, selectedOp.amount)}>{formatSignedMoney(selectedOp.amount, selectedOp.type)}</span></div>
+                    <div className="min-w-0"><span className="text-slate-500">Баланс до/после:</span> {formatMoney(selectedOp.balanceBefore)} → {formatMoney(selectedOp.balanceAfter)}</div>
+                    <div className="sm:col-span-2 min-w-0 break-words"><span className="text-slate-500">Описание:</span> {localizeOperationDescription(selectedOp.description)}</div>
                     {selectedOp.metadata && <pre className="sm:col-span-2 overflow-auto rounded-lg bg-white p-2 text-xs ring-1 ring-slate-200">{JSON.stringify(selectedOp.metadata, null, 2)}</pre>}
                   </div>
                 </div>
@@ -718,23 +945,75 @@ export function App() {
         )}
       </div>
 
+      <nav className="mobile-bottom-nav" aria-label="Мобильная навигация">
+        {([
+          { id: "hall" as MobileView, label: "Зал", icon: "🏪" },
+          { id: "goods" as MobileView, label: "Товары", icon: "🧺", badge: outOfStockCount > 0 ? outOfStockCount : 0 },
+          { id: "finance" as MobileView, label: "Финансы", icon: "📊" },
+          { id: "history" as MobileView, label: "История", icon: "🧾" },
+        ]).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`mobile-bottom-nav__item ${(mobileView === item.id) ? "is-active" : ""}`}
+            aria-current={mobileView === item.id ? "page" : undefined}
+            onClick={() => goMobile(item.id)}
+          >
+            <span className="mobile-bottom-nav__icon" aria-hidden="true">
+              {item.icon}
+              {!!item.badge && <span className="mobile-bottom-nav__badge">{item.badge}</span>}
+            </span>
+            <span className="mobile-bottom-nav__label">{item.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {tourStep && (
+        <OnboardingTour
+          step={tourStep}
+          onSkip={skipTour}
+          onNext={() => setTourStep((s) => (s === 2 ? 3 : s))}
+          onComplete={completeTour}
+        />
+      )}
+
       {helpOpen && (
         <div className="help-overlay" role="dialog" aria-modal="true" aria-label="Как играть" onClick={() => setHelpOpen(false)}>
           <div className="help-modal" onClick={(e) => e.stopPropagation()}>
             <div className="help-modal__head">
               <div>
                 <div className="help-modal__title">Как играть</div>
-                <div className="help-modal__sub">Коротко о главных правилах</div>
+                <div className="help-modal__sub">Короткие правила игры</div>
               </div>
               <button type="button" className="btn-mini btn-mini--dark" onClick={() => setHelpOpen(false)}>Закрыть</button>
             </div>
-            <div className="help-list">
-              <div className="help-item"><div className="help-item__n">1</div><div><div className="help-item__t">Начало игры</div><div className="help-item__p">Вы начинаете с ларька: есть стартовый баланс и начальный ассортимент. Цель — развивать торговлю и расширять бизнес.</div></div></div>
-              <div className="help-item"><div className="help-item__n">2</div><div><div className="help-item__t">Закупки и продажи</div><div className="help-item__p">Закупка увеличивает остатки и уменьшает деньги. Продажа приносит выручку и уменьшает остатки.</div></div></div>
-              <div className="help-item"><div className="help-item__n">3</div><div><div className="help-item__t">Покупатели</div><div className="help-item__p">Обслуживайте покупателей, следите за спросом и наличием товаров. Если товара не хватает, часть спроса может быть потеряна.</div></div></div>
-              <div className="help-item"><div className="help-item__n">4</div><div><div className="help-item__t">Развитие</div><div className="help-item__p">Переход на следующий этап открывается, когда выполнены условия по игровым дням и продажам. Они показаны в разделе развития.</div></div></div>
-              <div className="help-item"><div className="help-item__n">5</div><div><div className="help-item__t">Автозаказ</div><div className="help-item__p">Правило автоматически заказывает товар при снижении остатка до порога, если компании хватает денег.</div></div></div>
-              <div className="help-item"><div className="help-item__n">6</div><div><div className="help-item__t">Адаптация спроса</div><div className="help-item__p">Анализирует продажи за завершённые игровые дни и корректирует коэффициенты будущего спроса. Прошлые операции не меняются.</div></div></div>
+
+            <div className="help-cards">
+              <div className="help-card">
+                <div className="help-card__icon" aria-hidden="true">🧺</div>
+                <div className="help-card__title">Закупайте и ставьте наценку</div>
+                <div className="help-card__text">Следите за остатками на полках. Ставьте цену выше закупочной — слишком высокая цена снизит спрос, слишком низкая не покроет расходы.</div>
+              </div>
+              <div className="help-card">
+                <div className="help-card__icon" aria-hidden="true">🛒</div>
+                <div className="help-card__title">Обслуживайте очередь</div>
+                <div className="help-card__text">Вызывайте покупателей на кассу и оформляйте чеки. Чем больше товаров в наличии, тем крупнее средний чек.</div>
+              </div>
+              <div className="help-card">
+                <div className="help-card__icon" aria-hidden="true">📈</div>
+                <div className="help-card__title">Следите за арендой и спросом</div>
+                <div className="help-card__text">Каждый новый день списывает аренду точки. Используйте «Адаптацию спроса» во вкладке Развитие, чтобы подстраиваться под рынок.</div>
+              </div>
+              <div className="help-card">
+                <div className="help-card__icon" aria-hidden="true">🚀</div>
+                <div className="help-card__title">Масштабируйте бизнес</div>
+                <div className="help-card__text">Выполняйте цели по выручке и продажам, чтобы улучшить ларёк до магазина, а затем открыть собственную торговую сеть.</div>
+              </div>
+            </div>
+
+            <div className="help-modal__footer">
+              <button type="button" className="help-link-btn" onClick={startTour}>Пройти интерактивное обучение заново</button>
+              <button type="button" className="btn-game btn-game--green help-ok-btn" onClick={() => setHelpOpen(false)}>Понятно</button>
             </div>
           </div>
         </div>
@@ -753,18 +1032,20 @@ export function App() {
               progress: 'Прогрессия',
             } as Record<string,string>)[activeTip] ?? 'Подсказка'}</div>
             <div className="tip-card__text">{({
-              balance: 'Сколько денег сейчас находится в распоряжении компании.',
-              revenue: 'Сколько получено от продаж.',
-              profit: 'Разница между выручкой, себестоимостью проданных товаров и операционными расходами.',
-              purchase: 'Стоимость заказа уменьшает баланс, а остаток товара увеличивается.',
-              auto: 'Минимальный остаток — порог, при котором сработает правило. Количество заказа — сколько товара система попробует закупить, если хватает денег.',
-              adapt: 'Анализ использует завершённые игровые дни и влияет только на будущий спрос. Прошлые операции не меняются.',
-              progress: 'Здесь видно, какие условия уже выполнены и чего не хватает для перехода на следующий этап.',
+              balance: 'Текущие деньги компании с учётом операций выбранной точки и общих средств.',
+              revenue: 'Сумма продаж за период.',
+              profit: 'Чистая прибыль после выручки, себестоимости товаров и операционных расходов.',
+              purchase: 'Закупка товара увеличивает остаток, а также влияет на себестоимость.',
+              auto: 'Автозаказ срабатывает в конце дня перед следующим днём: если остаток ниже порога, покупается указанное количество (при наличии денег).',
+              adapt: 'Анализ спроса пересчитывает коэффициенты спроса по последним дням. Баланс при этом не меняется.',
+              progress: 'Следующий этап открывается, когда выполнены условия по дню, прибыли и формату магазина.',
             } as Record<string,string>)[activeTip]}</div>
             <button type="button" className="btn-mini btn-mini--dark mt-3" onClick={() => setActiveTip(null)}>Понятно</button>
           </div>
         </div>
       )}
+
     </div>
   );
 }
+

@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./helpers/db-guard.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OperationType, PrismaClient } from "@prisma/client";
 import { analyzeDemand, getDemandCoefficients, resetDemandCoefficients } from "../src/services/adaptation.service.js";
