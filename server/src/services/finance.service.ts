@@ -1,6 +1,7 @@
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
 import { parseDateRange } from "../validators/schemas.js";
+import { buildLedgerReconciliation } from "./ledger-reconciliation.service.js";
 
 export async function getFinanceSummary(gameId: string, storeId?: string, from?: string, to?: string) {
   const dateRange = parseDateRange({ from, to });
@@ -19,8 +20,7 @@ export async function getFinanceSummary(gameId: string, storeId?: string, from?:
 
   // Metrics are scoped to the selected store/period. The company balance is shared by all
   // stores, so ledger reconciliation always uses every operation of the game.
-  const [ledgerOperations, salesAgg, purchaseAgg, expenseAgg, withdrawalAgg] = await Promise.all([
-    prisma.operation.findMany({ where: { gameId }, orderBy: { createdAt: "asc" } }),
+  const [salesAgg, purchaseAgg, expenseAgg, withdrawalAgg, reconciliationReport] = await Promise.all([
     prisma.sale.aggregate({
       where: { store: storeId ? { id: storeId, gameId } : { gameId }, ...(dateFilter ? { createdAt: dateFilter } : {}) },
       _sum: { totalAmount: true, totalCost: true },
@@ -41,6 +41,7 @@ export async function getFinanceSummary(gameId: string, storeId?: string, from?:
       _sum: { amount: true },
       _count: true,
     }),
+    buildLedgerReconciliation(gameId, storeId),
   ]);
 
   const revenue = salesAgg._sum.totalAmount ?? 0n;
@@ -50,46 +51,6 @@ export async function getFinanceSummary(gameId: string, storeId?: string, from?:
   const netProfit = grossProfit - operatingExpenses;
   const purchasesTotal = purchaseAgg._sum.totalAmount ?? 0n;
   const withdrawalsTotal = withdrawalAgg._sum.amount ?? 0n;
-
-  // Reconciliation from operations (company-wide ledger)
-  let ledgerBalance = 0n;
-  let ledgerRevenue = 0n;
-  let ledgerPurchases = 0n;
-  let ledgerExpenses = 0n;
-  let ledgerWithdrawals = 0n;
-  let ledgerOpening = 0n;
-  for (const op of ledgerOperations) {
-    switch (op.type) {
-      case "OPENING_BALANCE":
-        ledgerOpening += op.amount;
-        ledgerBalance += op.amount;
-        break;
-      case "SALE":
-        ledgerRevenue += op.amount;
-        ledgerBalance += op.amount;
-        break;
-      case "PURCHASE":
-      case "AUTOMATION_PURCHASE":
-        ledgerPurchases += op.amount;
-        ledgerBalance -= op.amount;
-        break;
-      case "OPERATING_EXPENSE":
-        ledgerExpenses += op.amount;
-        ledgerBalance -= op.amount;
-        break;
-      case "OWNER_WITHDRAWAL":
-        ledgerWithdrawals += op.amount;
-        ledgerBalance -= op.amount;
-        break;
-      case "INITIAL_STOCK":
-      case "UNMET_DEMAND":
-      case "SYSTEM":
-        // no balance impact
-        break;
-    }
-  }
-
-  const expectedBalance = ledgerOpening + ledgerRevenue - ledgerPurchases - ledgerExpenses - ledgerWithdrawals;
 
   return {
     scope: { gameId, storeId: storeId ?? null, from: from ?? null, to: to ?? null },
@@ -107,15 +68,26 @@ export async function getFinanceSummary(gameId: string, storeId?: string, from?:
       purchasesCount: purchaseAgg._count,
     },
     reconciliation: {
-      openingBalance: ledgerOpening.toString(),
-      ledgerRevenue: ledgerRevenue.toString(),
-      ledgerPurchases: ledgerPurchases.toString(),
-      ledgerExpenses: ledgerExpenses.toString(),
-      ledgerWithdrawals: ledgerWithdrawals.toString(),
-      expectedBalance: expectedBalance.toString(),
-      actualBalance: game.balance.toString(),
-      matches: game.balance === expectedBalance,
-      formula: "Баланс = Начальный баланс + Продажи - Закупки - Операционные расходы - Личные изъятия",
+      openingBalance: reconciliationReport.totals.openingBalance,
+      ledgerRevenue: reconciliationReport.totals.salesRevenue,
+      ledgerPurchases: reconciliationReport.totals.purchases,
+      ledgerExpenses: reconciliationReport.totals.operatingExpenses,
+      ledgerWithdrawals: reconciliationReport.totals.ownerWithdrawals,
+      expectedBalance: reconciliationReport.totals.expectedBalance,
+      actualBalance: reconciliationReport.totals.actualBalance,
+      matches: reconciliationReport.matches,
+      formula: reconciliationReport.formulaHint,
+      status: reconciliationReport.status,
+      difference: reconciliationReport.totals.difference,
+      checkedAt: reconciliationReport.checkedAt,
+      operationsCount: reconciliationReport.operationsCount,
+      balanceAffectingOperationsCount: reconciliationReport.balanceAffectingOperationsCount,
+      categories: reconciliationReport.categories,
+      issues: reconciliationReport.issues,
+      checks: reconciliationReport.checks,
+      canVerify: reconciliationReport.canVerify,
+      insufficientDataReason: reconciliationReport.insufficientDataReason ?? null,
+      period: reconciliationReport.period,
     },
   };
 }

@@ -17,7 +17,8 @@ interface AssortmentPanelProps {
   onFocusHandled?: () => void;
 }
 
-type StockFilter = "all" | "out" | "low";
+type StockFilter = "all" | "in" | "low" | "out";
+type SortKey = "name" | "price" | "stock";
 
 function moneyShort(kopecks: string | number | bigint): string {
   const value = typeof kopecks === "bigint" ? kopecks : BigInt(String(kopecks));
@@ -34,25 +35,69 @@ function priceValue(item: InventoryItem): string {
   return kop === "00" ? String(rub) : `${rub}.${kop}`;
 }
 
+function stockStateOf(qty: number): "out" | "low" | "ok" {
+  if (qty <= 0) return "out";
+  if (qty <= 3) return "low";
+  return "ok";
+}
+
 export function AssortmentPanel({ inventory, busy, buyQty, priceEdit, setBuyQty, setPriceEdit, onPurchase, onPriceSave, onPurchaseAllMissing, focusProductId, onFocusHandled }: AssortmentPanelProps) {
-  const [showTip, setShowTip] = useState(false);
-  const [filter, setFilter] = useState<StockFilter>("all");
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("all");
+  const [stockFilter, setStockFilter] = useState<StockFilter>("all");
+  const [sortBy, setSortBy] = useState<SortKey>("name");
   const [flashId, setFlashId] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of inventory) {
+      const c = String(item.product.category || "").trim();
+      if (c) set.add(c);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "ru"));
+  }, [inventory]);
+
   const outCount = inventory.filter((i) => i.quantity <= 0).length;
   const lowCount = inventory.filter((i) => i.quantity > 0 && i.quantity <= 3).length;
+  const inCount = inventory.filter((i) => i.quantity > 0).length;
 
   const visible = useMemo(() => {
-    if (filter === "out") return inventory.filter((i) => i.quantity <= 0);
-    if (filter === "low") return inventory.filter((i) => i.quantity > 0 && i.quantity <= 3);
-    return inventory;
-  }, [inventory, filter]);
+    const q = query.trim().toLowerCase();
+    let items = inventory.filter((item) => {
+      if (q && !item.product.name.toLowerCase().includes(q)) return false;
+      if (category !== "all" && item.product.category !== category) return false;
+      if (stockFilter === "out" && item.quantity > 0) return false;
+      if (stockFilter === "low" && !(item.quantity > 0 && item.quantity <= 3)) return false;
+      if (stockFilter === "in" && item.quantity <= 0) return false;
+      return true;
+    });
+    items = [...items].sort((a, b) => {
+      if (sortBy === "price") {
+        const pa = BigInt(a.product.sellingPrice || "0");
+        const pb = BigInt(b.product.sellingPrice || "0");
+        if (pa === pb) return a.product.name.localeCompare(b.product.name, "ru");
+        return pa < pb ? -1 : 1;
+      }
+      if (sortBy === "stock") {
+        if (a.quantity !== b.quantity) return a.quantity - b.quantity;
+        return a.product.name.localeCompare(b.product.name, "ru");
+      }
+      return a.product.name.localeCompare(b.product.name, "ru");
+    });
+    return items;
+  }, [inventory, query, category, stockFilter, sortBy]);
+
+  const hasActiveFilters = query.trim() !== "" || category !== "all" || stockFilter !== "all" || sortBy !== "name";
 
   useEffect(() => {
     if (!focusProductId) return;
-    if (filter !== "all") setFilter("all");
+    if (query || category !== "all" || stockFilter !== "all") {
+      setQuery("");
+      setCategory("all");
+      setStockFilter("all");
+    }
     const t = window.setTimeout(() => {
       const row = rowRefs.current[focusProductId];
       row?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -67,42 +112,84 @@ export function AssortmentPanel({ inventory, busy, buyQty, priceEdit, setBuyQty,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusProductId]);
 
-  return (
-    <div className="panel-stack">
-      <div>
-        <div className="panel-title-row">
-          <div className="panel-title">Ассортимент и закупка</div>
-          <button type="button" className="info-dot" aria-label="Подсказка: закупка" onClick={() => setShowTip(v=>!v)}>i</button>
-        </div>
-        {showTip && <div className="tip-inline">Закупка увеличивает остаток. Себестоимость влияет на прибыль. Продажная цена задаётся отдельно.</div>}
-        <p className="panel-desc">Карточки товаров магазина: следите за остатками, меняйте цену и закупайте вовремя.</p>
-      </div>
+  const resetFilters = () => {
+    setQuery("");
+    setCategory("all");
+    setStockFilter("all");
+    setSortBy("name");
+  };
 
-      <div className="stock-alerts">
-        <button type="button" className={`alert-chip alert-chip--danger ${filter === "out" ? "is-active" : ""}`} onClick={() => setFilter((f) => f === "out" ? "all" : "out")} aria-pressed={filter === "out"}>
-          Закончились: {outCount}
-        </button>
-        <button type="button" className={`alert-chip alert-chip--warn ${filter === "low" ? "is-active" : ""}`} onClick={() => setFilter((f) => f === "low" ? "all" : "low")} aria-pressed={filter === "low"}>
-          Мало: {lowCount}
-        </button>
-        {filter !== "all" && (
-          <button type="button" className="alert-chip alert-chip--neutral" onClick={() => setFilter("all")}>Показать все</button>
-        )}
+  const setQty = (productId: string, next: number) => {
+    const safe = Math.max(1, Math.min(999, Math.floor(Number(next) || 1)));
+    setBuyQty((p) => ({ ...p, [productId]: safe }));
+  };
+
+  return (
+    <div className="panel-stack assortment-panel">
+      <div className="assortment-head">
+        <div>
+          <div className="panel-title">Каталог товаров</div>
+          <p className="panel-desc">Поиск, фильтры и быстрые действия по всем товарам точки.</p>
+        </div>
         {outCount > 0 && onPurchaseAllMissing && (
-          <button type="button" className="btn-small btn-small--accent stock-alerts__action" onClick={onPurchaseAllMissing} disabled={busy}>
-            Закупить всё недостающее
+          <button type="button" className="btn-small btn-small--accent assortment-restock" onClick={onPurchaseAllMissing} disabled={busy}>
+            Закупить отсутствующие
           </button>
         )}
       </div>
 
-      <div className="product-cards">
+      <div className="assortment-toolbar">
+        <input
+          className="game-input assortment-search"
+          placeholder="Поиск по названию"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Поиск товара по названию"
+        />
+        <div className="assortment-toolbar__row">
+          <label className="assortment-filter">
+            <span>Категория</span>
+            <select className="game-input" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Фильтр по категории">
+              <option value="all">Все категории</option>
+              {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          <label className="assortment-filter">
+            <span>Наличие</span>
+            <select className="game-input" value={stockFilter} onChange={(e) => setStockFilter(e.target.value as StockFilter)} aria-label="Фильтр по наличию">
+              <option value="all">Все товары</option>
+              <option value="in">В наличии</option>
+              <option value="low">Заканчиваются</option>
+              <option value="out">Нет в наличии</option>
+            </select>
+          </label>
+          <label className="assortment-filter">
+            <span>Сортировка</span>
+            <select className="game-input" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortKey)} aria-label="Сортировка товаров">
+              <option value="name">По названию</option>
+              <option value="price">По цене</option>
+              <option value="stock">По остатку</option>
+            </select>
+          </label>
+        </div>
+        <div className="assortment-toolbar__meta">
+          <span className="assortment-count">Найдено: {visible.length} из {inventory.length}</span>
+          <div className="assortment-quick-stats">
+            <span className="assortment-stat">В наличии: {inCount}</span>
+            <span className="assortment-stat is-warn">Мало: {lowCount}</span>
+            <span className="assortment-stat is-danger">Нет: {outCount}</span>
+          </div>
+          {hasActiveFilters && <button type="button" className="text-link assortment-reset" onClick={resetFilters}>Сбросить</button>}
+        </div>
+      </div>
+
+      <div className="product-cards assortment-list" aria-label="Список товаров">
         {visible.map((item, idx) => {
           const qty = item.quantity;
-          const stockState = qty <= 0 ? "out" : qty <= 3 ? "low" : "ok";
+          const stockState = stockStateOf(qty);
           const purchaseUnit = BigInt(item.averageCost || item.product.purchasePrice);
           const lineQty = Math.max(1, Math.floor(Number(buyQty[item.productId] ?? 5)) || 1);
           const lineCost = purchaseUnit * BigInt(lineQty);
-          const sameCost = String(item.averageCost) === String(item.product.purchasePrice);
           const currentPrice = priceEdit[item.productId] ?? priceValue(item);
           return (
             <div
@@ -110,64 +197,69 @@ export function AssortmentPanel({ inventory, busy, buyQty, priceEdit, setBuyQty,
               ref={(el) => { rowRefs.current[item.productId] = el; }}
               className={`product-card product-card--${stockState} ${flashId === item.productId ? "product-card--focus" : ""}`}
             >
-              <div className="product-card__head">
+              <div className="product-card__left">
                 <span className="product-card__mini" aria-hidden="true">{productEmoji(item.product.name, item.product.category)}</span>
-                <span className="product-card__name" title={item.product.name}>{item.product.name}</span>
-                <span className={`stock-pill stock-pill--${stockState}`}>{qty <= 0 ? "нет в наличии" : `${qty} шт.`}</span>
-                <span className="product-card__costs" title={sameCost ? `Закуп: ${formatMoney(item.product.purchasePrice)}` : `Закуп: ${formatMoney(item.product.purchasePrice)} · Себест: ${formatMoney(item.averageCost)}`}>
-                  Закуп: <b>{moneyShort(item.product.purchasePrice)}</b>
-                  {!sameCost && (
-                    <>
-                      <span className="product-card__costs-sep">|</span>
-                      Себест: <b>{moneyShort(item.averageCost)}</b>
-                    </>
-                  )}
-                </span>
-              </div>
-              <div className="product-card__row">
-                <div className="product-card__price-group" data-tour={idx === 0 ? "price-first" : undefined}>
-                  <label className="product-card__field">
-                    <span className="product-card__field-label">Цена ₽</span>
-                    <input
-                      className="game-input game-input--sm product-card__input"
-                      placeholder="Цена ₽"
-                      title="Цена продажи (₽)"
-                      aria-label={`Цена продажи: ${item.product.name}`}
-                      value={currentPrice}
-                      onChange={(e) => setPriceEdit((p) => ({ ...p, [item.productId]: e.target.value }))}
-                    />
-                  </label>
-                  <button type="button" onClick={() => onPriceSave(item.productId)} disabled={busy} className="btn-small product-card__ok" title="Сохранить цену">OK</button>
+                <div className="product-card__title-wrap">
+                  <div className="product-card__name-row">
+                    <span className="product-card__name" title={item.product.name}>{item.product.name}</span>
+                    <span className={`stock-pill stock-pill--${stockState}`}>{qty <= 0 ? "Нет" : `${qty} шт.`}</span>
+                  </div>
+                  <span className="product-card__category">{item.product.category || "Товар"}</span>
                 </div>
-                <span className="product-card__row-sep" aria-hidden="true" />
-                <label className="product-card__field">
-                  <span className="product-card__field-label">Кол-во</span>
+              </div>
+
+              <div className="product-card__mid">
+                <div className="product-card__prices">
+                  <span className="product-card__price-tag">Цена: <b>{moneyShort(item.product.sellingPrice)}</b></span>
+                  <span className="product-card__price-tag is-muted">Закупка: <b>{moneyShort(item.product.purchasePrice)}</b></span>
+                </div>
+                <div className="product-card__price-edit" data-tour={idx === 0 ? "price-first" : undefined}>
+                  <input
+                    className="game-input game-input--sm product-card__input product-card__input--price"
+                    placeholder="Цена"
+                    title="Цена продажи (₽)"
+                    aria-label={`Цена продажи: ${item.product.name}`}
+                    value={currentPrice}
+                    onChange={(e) => setPriceEdit((p) => ({ ...p, [item.productId]: e.target.value }))}
+                  />
+                  <button type="button" onClick={() => onPriceSave(item.productId)} disabled={busy} className="btn-small product-card__ok" title="Сохранить цену">ОК</button>
+                </div>
+              </div>
+
+              <div className="product-card__right">
+                <div className="product-card__buy-controls">
                   <input
                     ref={(el) => { qtyRefs.current[item.productId] = el; }}
                     type="number"
                     min={1}
+                    max={999}
                     className="game-input game-input--sm product-card__input product-card__input--qty"
                     title="Количество для закупки"
                     aria-label={`Количество закупки: ${item.product.name}`}
-                    value={buyQty[item.productId] ?? 5}
-                    onChange={(e) => setBuyQty((p) => ({ ...p, [item.productId]: Number(e.target.value) }))}
+                    value={lineQty}
+                    onChange={(e) => setQty(item.productId, Number(e.target.value))}
                   />
-                </label>
+                </div>
                 <button
                   type="button"
                   onClick={() => onPurchase(item.productId)}
                   disabled={busy}
                   className="btn-small btn-small--accent product-card__buy"
                   data-tour={idx === 0 ? "buy-first" : undefined}
-                  title={`Закупить ${lineQty} шт. за ${formatMoney(lineCost.toString())}`}
+                  title={`Купить ${lineQty} шт. за ${formatMoney(lineCost.toString())}`}
                 >
-                  Закупить · {moneyShort(lineCost.toString())}
+                  Купить · {moneyShort(lineCost.toString())}
                 </button>
               </div>
             </div>
           );
         })}
-        {visible.length === 0 && <div className="empty-state empty-state--small">Нет товаров по выбранному фильтру.</div>}
+        {visible.length === 0 && (
+          <div className="empty-state empty-state--small assortment-empty">
+            Товары не найдены. Измените поиск или фильтры.
+            {hasActiveFilters && <button type="button" className="text-link" onClick={resetFilters}>Сбросить фильтры</button>}
+          </div>
+        )}
       </div>
     </div>
   );

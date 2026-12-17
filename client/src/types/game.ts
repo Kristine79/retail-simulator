@@ -100,7 +100,74 @@ export interface FinanceSummary {
     actualBalance: Money;
     matches: boolean;
     formula: string;
+    status?: "balanced" | "mismatch" | "insufficient_data";
+    difference?: Money;
+    checkedAt?: string;
+    operationsCount?: number;
+    balanceAffectingOperationsCount?: number;
+    categories?: LedgerReconciliationCategory[];
+    issues?: LedgerIssue[];
+    checks?: {
+      balanceFormulaMatches: boolean;
+      chainConsistent: boolean;
+      operationDeltasConsistent: boolean;
+      lastOperationMatchesGameBalance: boolean | null;
+    };
+    canVerify?: boolean;
+    insufficientDataReason?: string | null;
+    period?: { from: string | null; to: string | null; gameDayFrom: number | null; gameDayTo: number | null };
   };
+}
+
+export interface LedgerReconciliationCategory {
+  key: "openingBalance" | "salesRevenue" | "purchases" | "operatingExpenses" | "ownerWithdrawals";
+  label: string;
+  sign: "+" | "-";
+  amount: Money;
+  count: number;
+  operationTypes: string[];
+}
+
+export interface LedgerIssue {
+  code: string;
+  severity: "error" | "warning";
+  message: string;
+  operationId?: string;
+}
+
+export interface LedgerConsistencyReport {
+  gameId: string;
+  storeId: string | null;
+  checkedAt: string;
+  formula: string;
+  formulaHint: string;
+  period: { from: string | null; to: string | null; gameDayFrom: number | null; gameDayTo: number | null };
+  categories: LedgerReconciliationCategory[];
+  totals: {
+    openingBalance: Money;
+    salesRevenue: Money;
+    purchases: Money;
+    operatingExpenses: Money;
+    ownerWithdrawals: Money;
+    expectedBalance: Money;
+    actualBalance: Money;
+    difference: Money;
+  };
+  status: "balanced" | "mismatch" | "insufficient_data";
+  matches: boolean;
+  operationsCount: number;
+  balanceAffectingOperationsCount: number;
+  issues: LedgerIssue[];
+  checks: {
+    balanceFormulaMatches: boolean;
+    chainConsistent: boolean;
+    operationDeltasConsistent: boolean;
+    lastOperationMatchesGameBalance: boolean | null;
+  };
+  canVerify: boolean;
+  insufficientDataReason?: string;
+  reportType: "consistency_check";
+  summary: { ok: boolean; status: "balanced" | "mismatch" | "insufficient_data"; message: string };
 }
 
 export interface SimulationResult {

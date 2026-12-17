@@ -11,6 +11,78 @@ export interface UpsertAutomationRuleInput {
   orderQuantity: number;
 }
 
+export type AutomationSettings = { enabled: boolean; reserveBalanceKopecks: string };
+const AUTOMATION_SETTINGS_TYPE = "AUTOMATION_SETTINGS";
+
+function normalizeAutomationSettings(metadata: any): AutomationSettings {
+  const reserveRaw = metadata?.reserveBalanceKopecks ?? metadata?.reserveBalance ?? "0";
+  let reserve = "0";
+  try {
+    const n = BigInt(String(reserveRaw));
+    reserve = (n < 0n ? 0n : n).toString();
+  } catch {
+    reserve = "0";
+  }
+  return {
+    enabled: metadata?.enabled !== false,
+    reserveBalanceKopecks: reserve,
+  };
+}
+
+export async function getAutomationSettings(storeId: string, gameId: string): Promise<AutomationSettings> {
+  if (!gameId || typeof gameId !== "string") throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
+  if (!storeId || typeof storeId !== "string") throw new AppError(400, "VALIDATION_ERROR", "storeId обязателен");
+  const store = await prisma.store.findFirst({ where: { id: storeId, gameId }, select: { id: true } });
+  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
+  const event = await prisma.gameEvent.findFirst({
+    where: { gameId, storeId, type: AUTOMATION_SETTINGS_TYPE },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+  return normalizeAutomationSettings((event?.metadata as any) ?? {});
+}
+
+export async function upsertAutomationSettings(input: {
+  gameId: string;
+  storeId: string;
+  enabled?: boolean;
+  reserveBalanceKopecks?: string;
+}): Promise<AutomationSettings> {
+  if (!input.gameId || typeof input.gameId !== "string") throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
+  if (!input.storeId || typeof input.storeId !== "string") throw new AppError(400, "VALIDATION_ERROR", "storeId обязателен");
+  if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new AppError(400, "VALIDATION_ERROR", "enabled должен быть boolean");
+  if (input.reserveBalanceKopecks !== undefined) {
+    if (typeof input.reserveBalanceKopecks !== "string" || !/^-?\d+$/.test(input.reserveBalanceKopecks)) {
+      throw new AppError(400, "VALIDATION_ERROR", "reserveBalanceKopecks должен быть строкой с целым числом копеек");
+    }
+    if (BigInt(input.reserveBalanceKopecks) < 0n) throw new AppError(400, "VALIDATION_ERROR", "Резерв не может быть отрицательным");
+  }
+
+  const store = await prisma.store.findFirst({ where: { id: input.storeId, gameId: input.gameId }, select: { id: true, name: true } });
+  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
+
+  const current = await getAutomationSettings(input.storeId, input.gameId);
+  const next: AutomationSettings = {
+    enabled: typeof input.enabled === "boolean" ? input.enabled : current.enabled,
+    reserveBalanceKopecks: input.reserveBalanceKopecks !== undefined ? BigInt(input.reserveBalanceKopecks).toString() : current.reserveBalanceKopecks,
+  };
+
+  // Append-only settings event: latest event wins (handles multiple settings events safely).
+  await prisma.gameEvent.create({
+    data: {
+      gameId: input.gameId,
+      storeId: input.storeId,
+      type: AUTOMATION_SETTINGS_TYPE,
+      description: `Настройки автозаказа обновлены (${store.name})`,
+      metadata: {
+        enabled: next.enabled,
+        reserveBalanceKopecks: next.reserveBalanceKopecks,
+      } as Prisma.InputJsonValue,
+    },
+  });
+
+  return next;
+}
+
 export async function listAutomationRules(storeId: string, gameId: string) {
   const store = await prisma.store.findFirst({ where: { id: storeId, gameId } });
   if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
@@ -152,6 +224,9 @@ export async function runAutomationAfterSale(params: {
     return { skipped: true, reason: "TRIGGER_NOT_SALE" as const };
   }
 
+  const settings = await getAutomationSettings(storeId, gameId);
+  if (!settings.enabled) return { skipped: true, reason: "AUTOMATION_DISABLED" as const };
+
   const rule = await prisma.automationRule.findFirst({ where: { storeId, productId } });
   if (!rule || !rule.isEnabled) return { skipped: true, reason: "NO_ENABLED_RULE" as const };
 
@@ -199,6 +274,36 @@ export async function runAutomationAfterSale(params: {
     return { skipped: false, recovered: true, log, operation: existingPurchaseOp };
   }
 
+
+  // Reserve balance guard (server-side). Do not trust client.
+  const reserve = BigInt(settings.reserveBalanceKopecks || "0");
+  const unitCost = (inventory?.averageCost && inventory.averageCost > 0n) ? inventory.averageCost : product.purchasePrice;
+  const estimatedCost = unitCost * BigInt(rule.orderQuantity);
+  const game = await prisma.game.findUnique({ where: { id: gameId }, select: { balance: true } });
+  if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
+  if (game.balance - estimatedCost < reserve) {
+    const { log } = await createLogOnce({
+      ruleId: rule.id,
+      eventKey,
+      operationId: null,
+      status: AutomationStatus.FAILED,
+      message: `Автозаказ пропущен: резерв баланса для ${product.name} x${rule.orderQuantity}`,
+      metadata: {
+        eventKey,
+        triggerOperationId,
+        gameId,
+        storeId,
+        productId,
+        productName: product.name,
+        quantity: rule.orderQuantity,
+        reason: "RESERVE_PROTECTED",
+        reserveBalanceKopecks: reserve.toString(),
+        required: estimatedCost.toString(),
+        available: game.balance.toString(),
+      },
+    });
+    return { skipped: false, failed: true, log };
+  }
   try {
     const purchaseResult = await createPurchase({
       gameId,

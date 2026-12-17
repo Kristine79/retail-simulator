@@ -35,16 +35,43 @@ export async function listOperations(gameId: string, query: OperationsQuery) {
     if (dateRange.from) where.createdAt.gte = dateRange.from;
     if (dateRange.to) where.createdAt.lte = dateRange.to;
   }
+  const andClauses: Prisma.OperationWhereInput[] = [];
+
   if (query.q) {
-    where.description = { contains: query.q, mode: "insensitive" };
+    const q = query.q.trim();
+    if (q) {
+      const matchedProducts = await prisma.product.findMany({
+        where: { name: { contains: q, mode: "insensitive" } },
+        select: { id: true },
+      });
+      const matchedProductIds = matchedProducts.map((p) => p.id);
+      const qOr: Prisma.OperationWhereInput[] = [
+        { description: { contains: q, mode: "insensitive" } },
+        { metadata: { path: ["productId"], string_contains: q } },
+      ];
+      for (const productId of matchedProductIds) {
+        qOr.push({ metadata: { path: ["productId"], equals: productId } });
+      }
+      if (matchedProductIds.length > 0) {
+        qOr.push({ sale: { items: { some: { productId: { in: matchedProductIds } } } } });
+        qOr.push({ purchase: { items: { some: { productId: { in: matchedProductIds } } } } });
+      }
+      andClauses.push({ OR: qOr });
+    }
   }
+
   if (query.productId) {
-    // search in metadata.productId or sale/purchase items
-    where.OR = [
-      { metadata: { path: ["productId"], equals: query.productId } },
-      { sale: { items: { some: { productId: query.productId } } } },
-      { purchase: { items: { some: { productId: query.productId } } } },
-    ];
+    andClauses.push({
+      OR: [
+        { metadata: { path: ["productId"], equals: query.productId } },
+        { sale: { items: { some: { productId: query.productId } } } },
+        { purchase: { items: { some: { productId: query.productId } } } },
+      ],
+    });
+  }
+
+  if (andClauses.length > 0) {
+    where.AND = andClauses;
   }
 
   const [total, items] = await Promise.all([

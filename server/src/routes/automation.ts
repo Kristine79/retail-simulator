@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { listAutomationLogs, listAutomationRules, runAutomationAfterSale, setAutomationRuleEnabled, upsertAutomationRule } from "../services/automation.service.js";
+import { getAutomationSettings, listAutomationLogs, listAutomationRules, runAutomationAfterSale, setAutomationRuleEnabled, upsertAutomationRule, upsertAutomationSettings } from "../services/automation.service.js";
 import { parseBody, setAutomationRuleEnabledSchema, upsertAutomationRuleSchema } from "../validators/schemas.js";
 import { z } from "zod";
 
@@ -15,6 +15,18 @@ const checkSchema = z.object({
   storeId: z.string().min(1),
   productId: z.string().min(1),
   triggerOperationId: z.string().min(1),
+});
+
+const settingsQuerySchema = z.object({
+  gameId: z.string().min(1),
+  storeId: z.string().min(1),
+});
+
+const upsertSettingsSchema = z.object({
+  gameId: z.string().min(1),
+  storeId: z.string().min(1),
+  enabled: z.boolean().optional(),
+  reserveBalanceKopecks: z.string().regex(/^\d+$/).optional(),
 });
 
 automationRouter.get("/rules", async (req, res, next) => {
@@ -60,5 +72,22 @@ automationRouter.post("/check", async (req, res, next) => {
     const input = parseBody(checkSchema, req.body);
     const result = await runAutomationAfterSale(input);
     res.json({ result });
+  } catch (e) { next(e); }
+});
+
+automationRouter.get("/settings", async (req, res, next) => {
+  try {
+    const parsed = settingsQuerySchema.safeParse(req.query);
+    if (!parsed.success) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Неверные параметры запроса", details: parsed.error.flatten() } });
+    const settings = await getAutomationSettings(parsed.data.storeId, parsed.data.gameId);
+    res.json({ settings });
+  } catch (e) { next(e); }
+});
+
+automationRouter.put("/settings", async (req, res, next) => {
+  try {
+    const input = parseBody(upsertSettingsSchema, req.body);
+    const settings = await upsertAutomationSettings(input);
+    res.json({ settings });
   } catch (e) { next(e); }
 });

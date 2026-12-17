@@ -1,4 +1,5 @@
 import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, Product, SimulationResult } from "../types/game";
+import { computeLedgerConsistencyReport, computeLedgerReconciliation } from "../utils/ledgerReconciliation";
 import { DEMO_STORAGE_KEY } from "./keys";
 
 type StoreKind = "KIOSK" | "SHOP" | "BRANCH";
@@ -8,6 +9,8 @@ type DemoInv = { id: string; storeId: string; productId: string; quantity: numbe
 type DemoStore = { id: string; gameId: string; name: string; type: StoreKind; stage: string };
 type DemoCustomer = { id: string; name: string; archetype: string; avatar: string };
 type DemoRule = { id: string; storeId: string; productId: string; isEnabled: boolean; minimumStock: number; orderQuantity: number; product: DemoProduct; logs: AutomationLog[] };
+
+type DemoAutoSettings = { enabled: boolean; reserveBalance: string };
 
 type DemoState = {
   version: 1;
@@ -24,6 +27,7 @@ type DemoState = {
   demandResult: any | null;
   lastVisitIndex: number;
   seenIdempotency: Record<string, any>;
+  autoSettingsByStore: Record<string, DemoAutoSettings>;
 };
 
 const nowIso = () => new Date().toISOString();
@@ -97,6 +101,7 @@ function makeInitialState(): DemoState {
     demandResult: null,
     lastVisitIndex: 0,
     seenIdempotency: {},
+    autoSettingsByStore: { [store1.id]: { enabled: true, reserveBalance: "0" } },
   };
 }
 
@@ -107,7 +112,16 @@ function loadState(): DemoState {
     if (!raw) return makeInitialState();
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.version !== 1 || !parsed.game?.id) return makeInitialState();
-    return parsed as DemoState;
+    const st = parsed as DemoState;
+    if (!st.autoSettingsByStore || typeof st.autoSettingsByStore !== "object") st.autoSettingsByStore = {};
+    for (const store of st.game?.stores ?? []) {
+      const cur = (st.autoSettingsByStore as any)[store.id] ?? {};
+      (st.autoSettingsByStore as any)[store.id] = {
+        enabled: cur.enabled !== false,
+        reserveBalance: typeof cur.reserveBalance === "string" ? cur.reserveBalance : String(cur.reserveBalance ?? "0"),
+      };
+    }
+    return st;
   } catch {
     return makeInitialState();
   }
@@ -141,21 +155,20 @@ function recalcFinance(storeId?: string): FinanceSummary {
   const gross = revenue - cogs;
   const net = gross - expenses;
   const toS = (v: bigint | number) => v.toString();
-  const actual = BigInt(state.game.balance);
-  const initial = BigInt(state.game.initialBalance);
-  const expected = initial + revenue - purchases - expenses - withdrawals;
+  // Reconciliation uses the full game ledger (balance is shared across stores), same as the server.
+  const reconciliation = computeLedgerReconciliation({
+    gameId: state.game.id,
+    storeId: storeId ?? null,
+    actualBalance: state.game.balance,
+    operations: state.operations as any,
+  });
   return {
     metrics: {
       revenue: toS(revenue), cogs: toS(cogs), grossProfit: toS(gross), operatingExpenses: toS(expenses), netProfit: toS(net),
       purchasesTotal: toS(purchases), withdrawalsTotal: toS(withdrawals), currentBalance: state.game.balance, initialBalance: state.game.initialBalance,
       salesCount: ops.filter(o=>o.type==="SALE").length, purchasesCount: ops.filter(o=>o.type==="PURCHASE"||o.type==="AUTOMATION_PURCHASE").length,
     },
-    reconciliation: {
-      openingBalance: state.game.initialBalance,
-      ledgerRevenue: toS(revenue), ledgerPurchases: toS(purchases), ledgerExpenses: toS(expenses), ledgerWithdrawals: toS(withdrawals),
-      expectedBalance: toS(expected), actualBalance: toS(actual), matches: String(expected) === String(actual),
-      formula: "opening + revenue - purchases - expenses - withdrawals = actual",
-    }
+    reconciliation,
   };
 }
 
@@ -207,7 +220,20 @@ function addLog(ruleId: string, status: "SUCCESS"|"FAILED"|"SKIPPED", message: s
   return log;
 }
 
+function ensureAutoSettings(storeId: string) {
+  if (!state.autoSettingsByStore) state.autoSettingsByStore = {};
+  if (!state.autoSettingsByStore[storeId]) state.autoSettingsByStore[storeId] = { enabled: true, reserveBalance: "0" };
+  const cur = state.autoSettingsByStore[storeId] as any;
+  state.autoSettingsByStore[storeId] = {
+    enabled: cur.enabled !== false,
+    reserveBalance: typeof cur.reserveBalance === "string" ? cur.reserveBalance : String(cur.reserveBalance ?? "0"),
+  };
+  return state.autoSettingsByStore[storeId];
+}
+
 function runAutoForProduct(storeId: string, productId: string) {
+  const settings = ensureAutoSettings(storeId);
+  if (settings.enabled === false) return;
   const rule = state.rules.find(r => r.storeId === storeId && r.productId === productId && r.isEnabled);
   if (!rule) return;
   const inv = state.inventory.find(i => i.storeId === storeId && i.productId === productId);
@@ -215,12 +241,16 @@ function runAutoForProduct(storeId: string, productId: string) {
   const qty = Math.max(1, rule.orderQuantity);
   const cost = BigInt(inv.averageCost || inv.product.purchasePrice) * BigInt(qty);
   const bal = BigInt(state.game.balance);
-  if (bal < cost) { addLog(rule.id, "FAILED", `Автозакупка: недостаточно средств для ${inv.product.name}`, { productId, qty }); return; }
+  const reserve = BigInt(settings.reserveBalance || "0");
+  if (bal - cost < reserve) {
+    addLog(rule.id, "FAILED", `Автозакупка: недостаточно средств с учётом резерва для ${inv.product.name}`, { productId, qty, reserve: reserve.toString(), required: cost.toString(), available: bal.toString() });
+    return;
+  }
   const before = state.game.balance;
   state.game.balance = String(bal - cost);
   inv.quantity += qty;
   const op = pushOp({ type:"AUTOMATION_PURCHASE", amount:String(cost), balanceBefore: before, balanceAfter: state.game.balance, description:`Автозакупка: ${inv.product.name} x${qty}`, gameDay: state.game.currentDay, store:{id:storeId,name:storeById(storeId).name} } as any);
-  addLog(rule.id, "SUCCESS", `Автозакупка выполнена: ${inv.product.name} x${qty}`, { productId, qty, amount:String(cost), operationId: op.id });
+  addLog(rule.id, "SUCCESS", `Автозакупка выполнена: ${inv.product.name} x${qty}`, { productId, qty, amount:String(cost), operationId: op.id, reserve: reserve.toString() });
 }
 
 function applyDemandAnalysis(storeId: string) {
@@ -320,12 +350,114 @@ export const demoApi = {
   getOperations: async (params: Record<string, string | number | undefined>) => {
     const gameId = String(params.gameId || ""); if (gameId !== state.game.id) throw Object.assign(new Error("Игра не найдена"), { code:"GAME_NOT_FOUND", status:404 });
     let items = state.operations.filter((o:any) => !params.storeId || o.storeId === params.storeId || o.store?.id === params.storeId);
-    if (params.type) items = items.filter(o => o.type === params.type);
-    if (params.q) { const q = String(params.q).toLowerCase(); items = items.filter(o => (o.description||"").toLowerCase().includes(q)); }
-    const limit = Number(params.limit || 12); const page = Number(params.page || 1); const total = items.length; const pages = Math.max(1, Math.ceil(total/limit));
+    if (params.type) items = items.filter((o: any) => o.type === params.type);
+    if (params.gameDay !== undefined && params.gameDay !== "") {
+      const gd = Number(params.gameDay);
+      if (Number.isInteger(gd) && gd >= 0) items = items.filter((o: any) => Number(o.gameDay) === gd);
+    }
+    if (params.from) { const from = new Date(String(params.from)).getTime(); if (!Number.isNaN(from)) items = items.filter((o: any) => new Date(o.createdAt).getTime() >= from); }
+    if (params.to) { const to = new Date(String(params.to)).getTime(); if (!Number.isNaN(to)) items = items.filter((o: any) => new Date(o.createdAt).getTime() <= to); }
+    const productId = params.productId ? String(params.productId) : "";
+    const q = params.q ? String(params.q).trim().toLowerCase() : "";
+    const matchedProductIds = new Set<string>();
+    if (q) {
+      for (const prod of state.products) {
+        if (String(prod.name || "").toLowerCase().includes(q)) matchedProductIds.add(prod.id);
+      }
+      for (const inv of state.inventory) {
+        if (String(inv?.product?.name || "").toLowerCase().includes(q)) matchedProductIds.add(inv.productId);
+      }
+    }
+    if (productId) matchedProductIds.add(productId);
+    if (q) {
+      items = items.filter((o: any) => {
+        const desc = String(o.description || "").toLowerCase();
+        const metaProductId = String(o?.metadata?.productId || "");
+        const inDesc = desc.includes(q);
+        const inMeta = metaProductId.toLowerCase().includes(q);
+        const byName = [...matchedProductIds].some((id) => {
+          if (!id) return false;
+          if (metaProductId === id) return true;
+          const pname = String(state.products.find(p=>p.id===id)?.name || state.inventory.find(i=>i.productId===id)?.product?.name || "").toLowerCase();
+          return pname ? desc.includes(pname) : false;
+        });
+        return inDesc || inMeta || byName;
+      });
+    } else if (productId) {
+      const pName = String(state.products.find(p=>p.id===productId)?.name || state.inventory.find(i=>i.productId===productId)?.product?.name || "").toLowerCase();
+      items = items.filter((o: any) => {
+        const metaProductId = String(o?.metadata?.productId || "");
+        const desc = String(o.description || "").toLowerCase();
+        return metaProductId === productId || (pName && desc.includes(pName));
+      });
+    }
+    const limit = Math.min(100, Math.max(1, Number(params.limit || 12))); const page = Math.max(1, Number(params.page || 1)); const total = items.length; const pages = Math.max(1, Math.ceil(total/limit));
     return { items: clone(items.slice((page-1)*limit, page*limit)), total, page, limit, pages };
   },
+  seedDemoOperations: async (count: number) => {
+    const target = Math.max(1, Math.min(1000, Math.floor(count)));
+    const store = state.game.stores[0];
+    if (!store) throw new Error("No store");
+    const products = state.products.length ? state.products : [];
+    const types = ["SALE", "PURCHASE", "OPERATING_EXPENSE", "OWNER_WITHDRAWAL"] as const;
+    const baseDay = Math.max(1, state.game.currentDay);
+    let balance = BigInt(state.game.balance || "0");
+    for (let i = 0; i < target; i++) {
+      const type = types[i % types.length];
+      const product = products[i % Math.max(1, products.length)];
+      const qty = (i % 5) + 1;
+      const amount = BigInt(5000 + (i % 20) * 750);
+      const before = balance;
+      if (type === "SALE") balance = balance + amount;
+      else balance = balance - amount;
+      const day = Math.max(1, baseDay - (i % 12));
+      const createdAt = new Date(Date.now() - i * 60000).toISOString();
+      const productName = product?.name || ("Товар " + (((i % 12) + 1)));
+      const desc = type === "SALE"
+        ? ("Продажа: " + productName + " x" + qty)
+        : type === "PURCHASE"
+          ? ("Закупка: " + productName + " x" + qty)
+          : type === "OPERATING_EXPENSE"
+            ? ("Расход (RENT): Тестовая операция #" + (i + 1) + " — " + productName)
+            : ("Вывод средств: Тестовая операция #" + (i + 1));
+      const op: any = {
+        id: uid("op"),
+        type,
+        amount: String(amount),
+        balanceBefore: String(before),
+        balanceAfter: String(balance),
+        description: desc,
+        createdAt,
+        gameDay: day,
+        storeId: store.id,
+        store: { id: store.id, name: store.name },
+        metadata: product ? { productId: product.id, quantity: qty } : { quantity: qty },
+      };
+      if (type === "SALE" && product) {
+        op.sale = { items: [{ id: uid("si"), quantity: qty, productId: product.id, product: { id: product.id, name: product.name } }] };
+        op.cogsAmount = String((amount * 60n) / 100n);
+      }
+      if (type === "PURCHASE" && product) {
+        op.purchase = { items: [{ id: uid("pi"), quantity: qty, productId: product.id, product: { id: product.id, name: product.name } }] };
+      }
+      state.operations.push(op);
+    }
+    state.operations.sort((a,b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    state.game.balance = String(balance);
+    save();
+    return { ok: true, total: state.operations.length };
+  },
   getFinance: async (gameId: string, storeId?: string) => { if (gameId !== state.game.id) throw Object.assign(new Error("Игра не найдена"), { code:"GAME_NOT_FOUND", status:404 }); if (storeId) ensureStoreInGame(storeId, gameId); return recalcFinance(storeId); },
+  getFinanceConsistency: async (gameId: string, storeId?: string) => {
+    if (gameId !== state.game.id) throw Object.assign(new Error("Игра не найдена"), { code:"GAME_NOT_FOUND", status:404 });
+    if (storeId) ensureStoreInGame(storeId, gameId);
+    return computeLedgerConsistencyReport({
+      gameId,
+      storeId: storeId ?? null,
+      actualBalance: state.game.balance,
+      operations: state.operations as any,
+    });
+  },
   simulate: async (body: { gameId: string; storeId: string; days: number; customersPerDay: number; seed?: string | number }, idempotencyKey: string) => {
     ensureStoreInGame(body.storeId, body.gameId);
     if (idempotencyKey && state.seenIdempotency[idempotencyKey]) { const cached = clone(state.seenIdempotency[idempotencyKey]); if (cached && typeof cached === "object") { cached.idempotent = true; if (cached.result && typeof cached.result === "object") cached.result.idempotent = true; } return cached; }
@@ -353,6 +485,19 @@ export const demoApi = {
   upsertAutomationRule: async (body: { gameId: string; storeId: string; productId: string; isEnabled: boolean; minimumStock: number; orderQuantity: number }) => { ensureStoreInGame(body.storeId, body.gameId); let rule = state.rules.find(r=>r.storeId===body.storeId && r.productId===body.productId); const prod = state.products.find(p=>p.id===body.productId) || state.inventory.find(i=>i.productId===body.productId)?.product; if (!rule) { rule = { id: uid("rule"), storeId: body.storeId, productId: body.productId, isEnabled: body.isEnabled, minimumStock: body.minimumStock, orderQuantity: body.orderQuantity, product: clone(prod as any), logs: [] }; state.rules.push(rule); } rule.isEnabled = body.isEnabled; rule.minimumStock = body.minimumStock; rule.orderQuantity = body.orderQuantity; save(); return { rule: clone(rule) }; },
   setAutomationRuleEnabled: async (ruleId: string, isEnabled: boolean, gameId: string, storeId: string) => { ensureStoreInGame(storeId, gameId); const rule = state.rules.find(r=>r.id===ruleId); if (!rule) throw new Error("Правило не найдено"); rule.isEnabled = isEnabled; save(); return { rule: clone(rule) }; },
   getAutomationLogs: async (storeId: string, gameId: string, limit = 20) => { ensureStoreInGame(storeId, gameId); const ruleIds = new Set(state.rules.filter(r=>r.storeId===storeId).map(r=>r.id)); return { logs: clone(state.autoLogs.filter(l=>ruleIds.has(l.ruleId)).slice(0,limit)) }; },
+  getAutomationSettings: async (storeId: string, gameId: string) => { ensureStoreInGame(storeId, gameId); return { settings: clone(ensureAutoSettings(storeId)) }; },
+  updateAutomationSettings: async (body: { gameId: string; storeId: string; enabled?: boolean; reserveBalance?: string }) => {
+    ensureStoreInGame(body.storeId, body.gameId);
+    const cur = ensureAutoSettings(body.storeId);
+    if (typeof body.enabled === "boolean") cur.enabled = body.enabled;
+    if (body.reserveBalance !== undefined) {
+      const n = BigInt(String(body.reserveBalance));
+      if (n < 0n) throw new Error("Резерв не может быть отрицательным");
+      cur.reserveBalance = n.toString();
+    }
+    save();
+    return { settings: clone(cur) };
+  },
   getDemandCoefficients: async (storeId: string, gameId: string) => { ensureStoreInGame(storeId, gameId); return { storeId, gameId, coefficients: clone(state.demandCoeffs), logs: clone(state.demandLogs.slice(0,20)) }; },
   analyzeDemand: async (body: { gameId: string; storeId: string }) => { ensureStoreInGame(body.storeId, body.gameId); const result = applyDemandAnalysis(body.storeId); save(); return { result: clone(result) }; },
   resetDemand: async (body: { gameId: string; storeId: string }) => { ensureStoreInGame(body.storeId, body.gameId); state.demandCoeffs.forEach(c=>{ c.demandCoefficient = 1.0; c.baseCoefficient = 1.0; }); state.demandLogs = []; state.demandResult = null; save(); return { ok:true, resetCount: state.demandCoeffs.length }; },

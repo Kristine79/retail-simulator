@@ -1,4 +1,4 @@
-import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, Product, SimulationResult } from "../types/game";
+import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, LedgerConsistencyReport, Operation, Product, SimulationResult } from "../types/game";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -60,6 +60,11 @@ export const api = {
     if (storeId) sp.set("storeId", storeId);
     return request<FinanceSummary>(`/api/finance?${sp.toString()}`);
   },
+  getFinanceConsistency: (gameId: string, storeId?: string) => {
+    const sp = new URLSearchParams({ gameId });
+    if (storeId) sp.set("storeId", storeId);
+    return request<LedgerConsistencyReport>(`/api/finance/consistency?${sp.toString()}`);
+  },
 
   simulate: (body: { gameId: string; storeId: string; days: number; customersPerDay: number; seed?: string | number }, idempotencyKey: string) =>
     request<{ result: SimulationResult }>("/api/simulation/run", {
@@ -76,6 +81,10 @@ export const api = {
     request<{ rule: AutomationRule }>(`/api/automation/rules/${encodeURIComponent(ruleId)}/enabled`, { method: "PATCH", body: JSON.stringify({ isEnabled, gameId, storeId }) }),
   getAutomationLogs: (storeId: string, gameId: string, limit = 20) =>
     request<{ logs: AutomationLog[] }>(`/api/automation/logs?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}&limit=${limit}`),
+  getAutomationSettings: (storeId: string, gameId: string) =>
+    request<{ settings: { enabled: boolean; reserveBalanceKopecks: string } }>(`/api/automation/settings?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}`),
+  updateAutomationSettings: (body: { gameId: string; storeId: string; enabled?: boolean; reserveBalance?: string; reserveBalanceKopecks?: string }) =>
+    request<{ settings: { enabled: boolean; reserveBalanceKopecks: string } }>("/api/automation/settings", { method: "PUT", body: JSON.stringify({ gameId: body.gameId, storeId: body.storeId, enabled: body.enabled, reserveBalanceKopecks: body.reserveBalanceKopecks ?? body.reserveBalance }) }),
 
   getDemandCoefficients: (storeId: string, gameId: string) =>
     request<{ storeId: string; gameId: string; coefficients: any[]; logs: any[] }>(`/api/adaptation?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}`),

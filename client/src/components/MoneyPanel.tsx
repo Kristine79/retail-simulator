@@ -1,4 +1,4 @@
-import type { SimulationResult } from "../types/game";
+import type { FinanceSummary, Game, SimulationResult } from "../types/game";
 import { formatMoney } from "../utils/format";
 
 const expenseOptions = [
@@ -12,6 +12,8 @@ const expenseOptions = [
 
 interface MoneyPanelProps {
   busy: boolean;
+  game: Game;
+  finance: FinanceSummary | null;
   expenseCategory: string;
   setExpenseCategory: (v: string) => void;
   expenseAmount: string;
@@ -32,29 +34,81 @@ interface MoneyPanelProps {
   onSimulate: () => void;
 }
 
+function money(v: string | undefined | null): string {
+  return formatMoney(v ?? "0");
+}
+
 export function MoneyPanel(props: MoneyPanelProps) {
-  const { busy, expenseCategory, setExpenseCategory, expenseAmount, setExpenseAmount, expenseDesc, setExpenseDesc, onExpense, withdrawAmount, setWithdrawAmount, onWithdraw, simDays, setSimDays, simCustomersPerDay, setSimCustomersPerDay, simSeed, setSimSeed, simResult, onSimulate } = props;
+  const {
+    busy, game, finance,
+    expenseCategory, setExpenseCategory, expenseAmount, setExpenseAmount, expenseDesc, setExpenseDesc, onExpense,
+    withdrawAmount, setWithdrawAmount, onWithdraw,
+    simDays, setSimDays, simCustomersPerDay, setSimCustomersPerDay, simSeed, setSimSeed, simResult, onSimulate,
+  } = props;
+
+  const balance = BigInt(game.balance ?? "0");
+  const operatingExpenses = BigInt(finance?.metrics.operatingExpenses ?? "0");
+  const revenue = BigInt(finance?.metrics.revenue ?? "0");
+  const netProfit = BigInt(finance?.metrics.netProfit ?? "0");
+  // Current economy has no mandatory end-of-day deductions/rent charged automatically.
+  const mandatoryEndOfDay = 0n;
+  const availableAfterMandatory = balance - mandatoryEndOfDay;
+  const hasShortfall = availableAfterMandatory < 0n;
+  const shortfall = hasShortfall ? -availableAfterMandatory : 0n;
+
   return (
     <div className="panel-stack">
       <div className="panel-block game-card">
-        <div className="panel-title">Операционные расходы</div>
-        <p className="panel-desc">Регулярные траты магазина. Влияют на прибыль, а не на себестоимость товара.</p>
-        <div className="form-grid">
-          <select className="game-input" value={expenseCategory} onChange={(e) => setExpenseCategory(e.target.value)}>
-            {expenseOptions.map((o) => (<option key={o.value} value={o.value}>{o.label}</option>))}
-          </select>
-          <input className="game-input" value={expenseAmount} onChange={(e) => setExpenseAmount(e.target.value)} placeholder="Сумма, ₽" />
-          <input className="game-input" value={expenseDesc} onChange={(e) => setExpenseDesc(e.target.value)} placeholder="Комментарий (необязательно)" />
-          <button type="button" onClick={onExpense} disabled={busy} className="btn-game btn-game--green btn-full">Добавить расход</button>
+        <div className="panel-title">Прогноз расходов</div>
+        <p className="panel-desc">Краткая оценка по текущей точке. Обязательные автоматические списания в конце дня в текущей экономике не предусмотрены.</p>
+        <div className="money-kpis">
+          <div className="money-kpi"><span className="money-kpi__label">Текущий баланс</span><strong className="money-kpi__value">{money(game.balance)}</strong></div>
+          <div className="money-kpi"><span className="money-kpi__label">Операционные расходы</span><strong className="money-kpi__value">{money(finance?.metrics.operatingExpenses ?? "0")}</strong></div>
+          <div className="money-kpi"><span className="money-kpi__label">Аренда / обязательные списания</span><strong className="money-kpi__value">{money("0")}</strong></div>
+          <div className="money-kpi"><span className="money-kpi__label">Остаток после обязательных</span><strong className="money-kpi__value">{money(availableAfterMandatory.toString())}</strong></div>
+        </div>
+        <div className={`money-forecast ${hasShortfall ? "is-bad" : "is-ok"}`}>
+          {hasShortfall
+            ? `Риск кассового разрыва! Не хватает ${formatMoney(shortfall.toString())}`
+            : "Денег на закрытие дня хватает"}
         </div>
       </div>
 
       <div className="panel-block game-card">
-        <div className="panel-title">Личное изъятие</div>
-        <p className="panel-desc">Деньги уходят владельцу. Баланс уменьшается, прибыль не меняется.</p>
-        <div className="inline-form">
-          <input className="game-input" value={withdrawAmount} onChange={(e) => setWithdrawAmount(e.target.value)} placeholder="Сумма, ₽" />
-          <button type="button" onClick={onWithdraw} disabled={busy} className="btn-game btn-game--ghost">Забрать</button>
+        <div className="panel-title">Операции с деньгами</div>
+        <p className="panel-desc">Ручные финансовые операции магазина.</p>
+
+        <div className="money-action">
+          <div className="money-action__title">Расход магазина</div>
+          <div className="form-grid">
+            <select className="game-input" value={expenseCategory} onChange={(e) => setExpenseCategory(e.target.value)} disabled={busy} aria-label="Категория расхода">
+              {expenseOptions.map((o) => (<option key={o.value} value={o.value}>{o.label}</option>))}
+            </select>
+            <input className="game-input" value={expenseAmount} onChange={(e) => setExpenseAmount(e.target.value)} placeholder="Сумма, ₽" inputMode="decimal" disabled={busy} />
+            <input className="game-input" value={expenseDesc} onChange={(e) => setExpenseDesc(e.target.value)} placeholder="Комментарий (необязательно)" disabled={busy} />
+            <button type="button" onClick={onExpense} disabled={busy || !expenseAmount.trim()} className="btn-game btn-game--green btn-full">Добавить расход</button>
+          </div>
+        </div>
+
+        <div className="money-action money-action--split">
+          <div>
+            <div className="money-action__title">Личное изъятие</div>
+            <p className="panel-desc">Деньги уходят владельцу. Баланс уменьшается, прибыль не меняется.</p>
+          </div>
+          <div className="inline-form money-withdraw-form">
+            <input className="game-input" value={withdrawAmount} onChange={(e) => setWithdrawAmount(e.target.value)} placeholder="Сумма, ₽" inputMode="decimal" disabled={busy} />
+            <button type="button" onClick={onWithdraw} disabled={busy || !withdrawAmount.trim()} className="btn-game btn-game--ghost">Забрать</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel-block game-card">
+        <div className="panel-title">Финансовая сводка</div>
+        <div className="money-kpis money-kpis--summary">
+          <div className="money-kpi"><span className="money-kpi__label">Выручка</span><strong className="money-kpi__value">{money(finance?.metrics.revenue ?? "0")}</strong></div>
+          <div className="money-kpi"><span className="money-kpi__label">Расходы</span><strong className="money-kpi__value">{money(finance?.metrics.operatingExpenses ?? "0")}</strong></div>
+          <div className={`money-kpi ${netProfit < 0n ? "is-bad" : "is-good"}`}><span className="money-kpi__label">Прибыль</span><strong className="money-kpi__value">{money(finance?.metrics.netProfit ?? "0")}</strong></div>
+          <div className="money-kpi"><span className="money-kpi__label">Баланс</span><strong className="money-kpi__value">{money(game.balance)}</strong></div>
         </div>
       </div>
 
@@ -63,13 +117,13 @@ export function MoneyPanel(props: MoneyPanelProps) {
         <p className="panel-desc">Прогоняет несколько игровых дней: покупатели, продажи, спрос и автозаказ.</p>
         <div className="sim-grid">
           <label className="field-label">Дни
-            <input type="number" min={1} max={30} className="game-input" value={simDays} onChange={(e) => setSimDays(Number(e.target.value))} />
+            <input type="number" min={1} max={30} className="game-input" value={simDays} onChange={(e) => setSimDays(Number(e.target.value))} disabled={busy} />
           </label>
           <label className="field-label">Покупателей в день
-            <input type="number" min={1} max={50} className="game-input" value={simCustomersPerDay} onChange={(e) => setSimCustomersPerDay(Number(e.target.value))} />
+            <input type="number" min={1} max={50} className="game-input" value={simCustomersPerDay} onChange={(e) => setSimCustomersPerDay(Number(e.target.value))} disabled={busy} />
           </label>
           <label className="field-label">Seed (необязательно)
-            <input className="game-input" value={simSeed} onChange={(e) => setSimSeed(e.target.value)} placeholder="demo-1" />
+            <input className="game-input" value={simSeed} onChange={(e) => setSimSeed(e.target.value)} placeholder="demo-1" disabled={busy} />
           </label>
         </div>
         <button type="button" onClick={onSimulate} disabled={busy} className="btn-game btn-game--gold btn-full">Запустить симуляцию</button>

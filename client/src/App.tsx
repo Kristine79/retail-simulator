@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { api as realApi } from "./services/api";
 import { demoApi, resetDemoState } from "./demo/demoApi";
 import { DEMO_MODE_KEY, type DemoMode } from "./demo/keys";
-import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, SimulationResult } from "./types/game";
+import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, LedgerConsistencyReport, Operation, SimulationResult } from "./types/game";
 import { amountToneClass, formatDate, formatMoney, formatSignedMoney, localizeOperationDescription, opTypeLabels, toKopecks } from "./utils/format";
 import { runIdempotent } from "./utils/idempotency";
 import { StoreScene, type SceneFlash } from "./components/StoreScene";
 import { EventFeed } from "./components/EventFeed";
 import { AssortmentPanel } from "./components/AssortmentPanel";
 import { MoneyPanel } from "./components/MoneyPanel";
-import { AutomationPanel } from "./components/AutomationPanel";
+import { AutomationPanel, type AutomationSettings } from "./components/AutomationPanel";
 import { GrowthPanel } from "./components/GrowthPanel";
 import { OnboardingTour, type TourStepId } from "./components/OnboardingTour";
 
@@ -47,6 +47,7 @@ export function App() {
   const [opTotal, setOpTotal] = useState(0);
   const [opPage, setOpPage] = useState(1);
   const [opPages, setOpPages] = useState(1);
+  const [opLimit, setOpLimit] = useState(20);
   const [opType, setOpType] = useState("");
   const [opQuery, setOpQuery] = useState("");
   const [tab, setTab] = useState<Tab>("shop");
@@ -71,6 +72,10 @@ export function App() {
   const [expenseDesc, setExpenseDesc] = useState("");
   const [withdrawAmount, setWithdrawAmount] = useState("100.00");
   const [selectedOp, setSelectedOp] = useState<Operation | null>(null);
+
+  const [consistencyReport, setConsistencyReport] = useState<LedgerConsistencyReport | null>(null);
+  const [consistencyBusy, setConsistencyBusy] = useState(false);
+  const [reconDetailsOpen, setReconDetailsOpen] = useState(false);
   const [simDays, setSimDays] = useState(3);
   const [simCustomersPerDay, setSimCustomersPerDay] = useState(10);
   const [simSeed, setSimSeed] = useState("");
@@ -78,6 +83,7 @@ export function App() {
   const [automationRules, setAutomationRules] = useState<AutomationRule[]>([]);
   const [automationLogs, setAutomationLogs] = useState<AutomationLog[]>([]);
   const [autoDraft, setAutoDraft] = useState<Record<string, { enabled: boolean; minimumStock: number; orderQuantity: number }>>({});
+  const [autoSettings, setAutoSettings] = useState<AutomationSettings>({ enabled: true, reserveBalance: "0" });
   const [demandCoeffs, setDemandCoeffs] = useState<any[]>([]);
   const [demandLogs, setDemandLogs] = useState<any[]>([]);
   const [demandResult, setDemandResult] = useState<any | null>(null);
@@ -121,7 +127,7 @@ export function App() {
     window.setTimeout(() => setSceneFlash((cur) => (cur?.id === id ? null : cur)), 3000);
   };
 
-  async function loadAll(nextPage = opPage, nextType = opType, nextQuery = opQuery, storeIdOverride?: string | null) {
+  async function loadAll(nextPage = opPage, nextType = opType, nextQuery = opQuery, storeIdOverride?: string | null, nextLimit = opLimit) {
     const seq = ++loadSeqRef.current;
     const g = (await api.getGame()).game;
     if (seq !== loadSeqRef.current) return;
@@ -150,11 +156,36 @@ export function App() {
 
     selectedStoreIdRef.current = storeId;
     setSelectedStoreId(storeId);
+    let nextAutoSettings: AutomationSettings = (() => {
+      try {
+        const raw = localStorage.getItem(`retail:auto-settings:${storeId}`);
+        if (!raw) return { enabled: true, reserveBalance: "0" } as AutomationSettings;
+        const parsed = JSON.parse(raw);
+        return { enabled: parsed?.enabled !== false, reserveBalance: typeof parsed?.reserveBalance === "string" ? parsed.reserveBalance : "0" } as AutomationSettings;
+      } catch { return { enabled: true, reserveBalance: "0" } as AutomationSettings; }
+    })();
+    if (mode === "demo") {
+      try { await (api as any).updateAutomationSettings?.({ gameId: g.id, storeId, enabled: nextAutoSettings.enabled, reserveBalance: nextAutoSettings.reserveBalance }); } catch {}
+    } else {
+      try {
+        const res = await (api as any).getAutomationSettings?.(storeId, g.id);
+        if (res?.settings) {
+          nextAutoSettings = {
+            enabled: res.settings.enabled !== false,
+            reserveBalance: String(res.settings.reserveBalanceKopecks ?? res.settings.reserveBalance ?? "0"),
+          };
+          try { localStorage.setItem(`retail:auto-settings:${storeId}`, JSON.stringify(nextAutoSettings)); } catch {}
+        }
+      } catch {
+        // fallback to localStorage cache
+      }
+    }
+    setAutoSettings(nextAutoSettings);
 
     const [invRes, finRes, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes, progressionRes, recentOpsRes] = await Promise.allSettled([
       api.getInventory(storeId, g.id),
       api.getFinance(g.id, storeId),
-      api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: 12, type: nextType || undefined, q: nextQuery || undefined }),
+      api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: nextLimit, type: nextType || undefined, q: nextQuery || undefined }),
       api.getVisits(storeId, g.id),
       api.getAutomationRules(storeId, g.id),
       api.getAutomationLogs(storeId, g.id, 10),
@@ -210,7 +241,7 @@ export function App() {
         next[rule.productId] = { enabled: rule.isEnabled, minimumStock: rule.minimumStock, orderQuantity: rule.orderQuantity };
       }
       for (const item of inv) {
-        if (!next[item.productId]) next[item.productId] = { enabled: false, minimumStock: 2, orderQuantity: 5 };
+        if (!next[item.productId]) next[item.productId] = { enabled: false, minimumStock: 3, orderQuantity: 10 };
       }
       return next;
     });
@@ -397,7 +428,7 @@ export function App() {
 
   const handleSaveAutomation = (productId: string) => act(async () => {
     if (!store || !game) return;
-    const draft = autoDraft[productId] ?? { enabled: false, minimumStock: 2, orderQuantity: 5 };
+    const draft = autoDraft[productId] ?? { enabled: false, minimumStock: 3, orderQuantity: 10 };
     await api.upsertAutomationRule({
       gameId: game.id,
       storeId: store.id,
@@ -410,6 +441,64 @@ export function App() {
     notify("ok", "Правило автозаказа сохранено");
   });
 
+  const handleApplyAutoPreset = () => act(async () => {
+    if (!store || !game) return;
+    const nextDraft = { ...autoDraft };
+    for (const item of inventory) {
+      nextDraft[item.productId] = { enabled: true, minimumStock: 3, orderQuantity: 10 };
+    }
+    setAutoDraft(nextDraft);
+    const nextSettings = { ...autoSettings, enabled: true };
+    setAutoSettings(nextSettings);
+    try { localStorage.setItem(`retail:auto-settings:${store.id}`, JSON.stringify(nextSettings)); } catch {}
+    if (mode === "demo") {
+      await (api as any).updateAutomationSettings?.({ gameId: game.id, storeId: store.id, enabled: true, reserveBalance: nextSettings.reserveBalance });
+    } else {
+      await (api as any).updateAutomationSettings?.({ gameId: game.id, storeId: store.id, enabled: true, reserveBalanceKopecks: nextSettings.reserveBalance });
+    }
+    for (const item of inventory) {
+      await api.upsertAutomationRule({
+        gameId: game.id,
+        storeId: store.id,
+        productId: item.productId,
+        isEnabled: true,
+        minimumStock: 3,
+        orderQuantity: 10,
+      });
+    }
+    await loadAll();
+    notify("ok", "Пресет автозаказа применён ко всем товарам");
+  });
+
+  const handleSaveAllAutomation = () => act(async () => {
+    if (!store || !game) return;
+    for (const item of inventory) {
+      const draft = autoDraft[item.productId] ?? { enabled: false, minimumStock: 3, orderQuantity: 10 };
+      await api.upsertAutomationRule({
+        gameId: game.id,
+        storeId: store.id,
+        productId: item.productId,
+        isEnabled: !!draft.enabled,
+        minimumStock: Math.max(0, Math.floor(Number(draft.minimumStock) || 0)),
+        orderQuantity: Math.max(1, Math.floor(Number(draft.orderQuantity) || 1)),
+      });
+    }
+    await loadAll();
+    notify("ok", "Все правила автозаказа сохранены");
+  });
+
+  const handleUpdateAutoSettings = (patch: Partial<AutomationSettings>) => {
+    if (!store || !game) return;
+    const next = { ...autoSettings, ...patch };
+    setAutoSettings(next);
+    try { localStorage.setItem(`retail:auto-settings:${store.id}`, JSON.stringify(next)); } catch {}
+    if (mode === "demo") {
+      void (api as any).updateAutomationSettings?.({ gameId: game.id, storeId: store.id, enabled: next.enabled, reserveBalance: next.reserveBalance });
+    } else {
+      void (api as any).updateAutomationSettings?.({ gameId: game.id, storeId: store.id, enabled: next.enabled, reserveBalanceKopecks: next.reserveBalance }).catch(() => {});
+    }
+  };
+
   const handleWithdraw = () => act(async () => {
     if (!store || !game) return;
     const amount = toKopecks(withdrawAmount);
@@ -419,7 +508,14 @@ export function App() {
     notify("ok", "Личное изъятие выполнено");
   });
 
-  const applyHistoryFilter = () => act(async () => { await loadAll(1, opType, opQuery); });
+  const applyHistoryFilter = () => act(async () => { await loadAll(1, opType, opQuery, undefined, opLimit); });
+
+  const handleSeedDemoOps = () => act(async () => {
+    if (mode !== "demo") return;
+    await (api as any).seedDemoOperations?.(200);
+    await loadAll(1, opType, opQuery, undefined, opLimit);
+    notify("ok", "Добавлено 200 тестовых операций (demo)");
+  });
 
   const handleSelectStore = (storeId: string) => act(async () => {
     if (!storeId || storeId === selectedStoreId) return;
@@ -443,10 +539,39 @@ export function App() {
     setBuyQty({});
     setPriceEdit({});
     setSceneFlash(null);
-    await loadAll(1, "", "", storeId);
+    await loadAll(1, opType, opQuery, storeId, opLimit);
   });
 
-  if (loading) return <div className="p-8 text-slate-600">Загрузка игры...</div>;
+  
+  const handleConsistencyCheck = () => act(async () => {
+    if (!game) return;
+    setConsistencyBusy(true);
+    try {
+      const report = await (api as any).getFinanceConsistency(game.id, store?.id);
+      setConsistencyReport(report);
+      notify(report.status === "balanced" ? "ok" : report.status === "insufficient_data" ? "err" : "err", report.summary?.message ?? "Проверка завершена");
+    } finally {
+      setConsistencyBusy(false);
+    }
+  });
+
+  const openHistoryForReconciliation = (categoryKey: string) => {
+    const map: Record<string, string> = {
+      salesRevenue: "SALE",
+      purchases: "PURCHASE",
+      operatingExpenses: "OPERATING_EXPENSE",
+      ownerWithdrawals: "OWNER_WITHDRAWAL",
+      openingBalance: "OPENING_BALANCE",
+    };
+    const nextType = map[categoryKey] ?? "";
+    setTab("history");
+    setMobileView("history");
+    setOpType(nextType);
+    setOpQuery("");
+    setOpPage(1);
+    void act(async () => { await loadAll(1, nextType, "", undefined, opLimit); });
+  };
+if (loading) return <div className="p-8 text-slate-600">Загрузка игры...</div>;
   if (!game || !store) return <div className="p-8 text-rose-700">Игра не найдена. Проверьте backend/API.</div>;
 
   const totalStock = inventory.reduce((a, i) => a + i.quantity, 0);
@@ -594,7 +719,7 @@ export function App() {
 
             <div className="hud-nav__right">
               <label className="store-picker">
-                <span className="sr-only">Торговая точка</span>
+                <span className="store-picker__label">Торговая точка</span>
                 <select
                   value={store.id}
                   onChange={(e) => void handleSelectStore(e.target.value)}
@@ -664,7 +789,7 @@ export function App() {
         )}
 
         {tab === "shop" && (
-          <main className={`mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_440px] shop-layout mobile-view-${mobileView}`}>
+          <main className={`mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_500px] shop-layout mobile-view-${mobileView}`}>
             <div className={`min-w-0 space-y-5 shop-hall-pane ${mobileView === "goods" ? "mobile-hidden" : ""}`}>
               <StoreScene
                 game={game}
@@ -731,6 +856,8 @@ export function App() {
                   {dockTab === "money" && (
                     <MoneyPanel
                       busy={busy}
+                      game={game}
+                      finance={finance}
                       expenseCategory={expenseCategory}
                       setExpenseCategory={setExpenseCategory}
                       expenseAmount={expenseAmount}
@@ -774,7 +901,11 @@ export function App() {
                       setAutoDraft={setAutoDraft}
                       automationRules={automationRules}
                       automationLogs={automationLogs}
+                      settings={autoSettings}
                       onSave={handleSaveAutomation}
+                      onSaveAll={handleSaveAllAutomation}
+                      onApplyPreset={handleApplyAutoPreset}
+                      onUpdateSettings={handleUpdateAutoSettings}
                     />
                   )}
                 </div>
@@ -816,32 +947,162 @@ export function App() {
             </section>
 
             <section className="panel-card">
-              <h2 className="text-xl font-extrabold">Сверка баланса</h2>
-              <p className="mt-1 text-sm text-[#7b6a54]">Сверка общего баланса компании по всем операциям сети.</p>
-              <div className="mt-4 space-y-2 text-sm">
-                {[
-                  ["Начальный баланс", finance.reconciliation.openingBalance, "+"],
-                  ["Продажи", finance.reconciliation.ledgerRevenue, "+"],
-                  ["Закупки", finance.reconciliation.ledgerPurchases, "-"],
-                  ["Операционные расходы", finance.reconciliation.ledgerExpenses, "-"],
-                  ["Вывод средств", finance.reconciliation.ledgerWithdrawals, "-"],
-                ].map(([label, value, sign]) => (
-                  <div key={label} className="recon-line flex items-center justify-between gap-3 rounded-xl bg-white/60 px-3 py-2 ring-1 ring-[rgba(120,85,35,.12)]">
-                    <span className="min-w-0 break-words">{sign} {label}</span>
-                    <span className="font-semibold whitespace-nowrap">{formatMoney(value as string)}</span>
-                  </div>
-                ))}
-                <div className="border-t border-[rgba(120,85,35,.15)] pt-2" />
-                <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
-                  <span className="min-w-0">Ожидаемый баланс</span><span className="whitespace-nowrap">{formatMoney(finance.reconciliation.expectedBalance)}</span>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <h2 className="text-xl font-extrabold">Сверка баланса</h2>
+                  <p className="mt-1 text-sm text-[#7b6a54]">Проверка общего денежного баланса игры по фактическим операциям. Показатели выручки/прибыли могут быть отфильтрованы по магазину, но сверка баланса всегда выполняется по всему игровому журналу.</p>
                 </div>
-                <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
-                  <span className="min-w-0">Фактический баланс</span><span className="whitespace-nowrap">{formatMoney(finance.reconciliation.actualBalance)}</span>
-                </div>
-                <div className={`rounded-xl px-3 py-3 font-bold ${finance.reconciliation.matches ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
-                  {finance.reconciliation.matches ? "Сверка сошлась" : "Расхождение! Проверьте операции"}
-                </div>
+                <button
+                  type="button"
+                  onClick={handleConsistencyCheck}
+                  disabled={busy || consistencyBusy}
+                  className="btn-panel btn-panel--dark"
+                >
+                  {consistencyBusy ? "Проверка..." : "Проверить консистентность"}
+                </button>
               </div>
+
+              {(() => {
+                const r = finance.reconciliation;
+                const status = r.status ?? (r.matches ? "balanced" : "mismatch");
+                const diff = BigInt(r.difference ?? "0");
+                const diffAbs = diff < 0n ? -diff : diff;
+                const badge = status === "balanced"
+                  ? { text: "Сходится до копейки", cls: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200" }
+                  : status === "insufficient_data"
+                    ? { text: "Недостаточно данных", cls: "bg-amber-50 text-amber-800 ring-1 ring-amber-200" }
+                    : { text: "Обнаружено расхождение", cls: "bg-rose-50 text-rose-700 ring-1 ring-rose-200" };
+                const rows = (r.categories && r.categories.length > 0 ? r.categories : [
+                  { key: "openingBalance", label: "Начальный капитал", sign: "+" as const, amount: r.openingBalance, count: 0, operationTypes: ["OPENING_BALANCE"] },
+                  { key: "salesRevenue", label: "Поступления от продаж", sign: "+" as const, amount: r.ledgerRevenue, count: 0, operationTypes: ["SALE"] },
+                  { key: "purchases", label: "Закупки", sign: "-" as const, amount: r.ledgerPurchases, count: 0, operationTypes: ["PURCHASE","AUTOMATION_PURCHASE"] },
+                  { key: "operatingExpenses", label: "Операционные расходы", sign: "-" as const, amount: r.ledgerExpenses, count: 0, operationTypes: ["OPERATING_EXPENSE"] },
+                  { key: "ownerWithdrawals", label: "Изъятия владельца", sign: "-" as const, amount: r.ledgerWithdrawals, count: 0, operationTypes: ["OWNER_WITHDRAWAL"] },
+                ]);
+                return (
+                  <div className="mt-4 space-y-3 text-sm">
+                    <div className={`rounded-xl px-3 py-3 font-bold ${badge.cls}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>{badge.text}</span>
+                        <span className="text-xs font-semibold opacity-80">Проверено: {r.checkedAt ? formatDate(r.checkedAt) : "—"}</span>
+                      </div>
+                      {status === "mismatch" && (
+                        <div className="mt-1 text-sm font-semibold">
+                          Расхождение: {diff > 0n ? "+" : diff < 0n ? "−" : ""}{formatMoney(diffAbs.toString())} ({diff > 0n ? "фактический баланс больше расчётного" : "фактический баланс меньше расчётного"})
+                        </div>
+                      )}
+                      {status === "insufficient_data" && r.insufficientDataReason && (
+                        <div className="mt-1 text-sm font-semibold">{r.insufficientDataReason}</div>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl bg-white/60 px-3 py-3 ring-1 ring-[rgba(120,85,35,.12)]">
+                      <div className="text-xs font-semibold uppercase tracking-wide text-[#8a765c]">Формула сверки</div>
+                      <div className="mt-1 text-sm text-[#4c3a22]">{r.formula || "Начальный капитал + поступления от продаж − закупки − операционные расходы − изъятия владельца = расчётный баланс"}</div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {rows.map((row: any) => (
+                        <button
+                          key={row.key}
+                          type="button"
+                          onClick={() => openHistoryForReconciliation(row.key)}
+                          className="recon-line flex w-full items-center justify-between gap-3 rounded-xl bg-white/60 px-3 py-2 text-left ring-1 ring-[rgba(120,85,35,.12)] transition hover:bg-white/90"
+                          title="Открыть операции в истории"
+                        >
+                          <span className="min-w-0 break-words">
+                            <span className="font-semibold text-[#6b5536]">{row.sign}</span> {row.label}
+                            {typeof row.count === "number" && row.count > 0 && <span className="ml-2 text-xs text-[#8a765c]">({row.count} оп.)</span>}
+                          </span>
+                          <span className="font-semibold whitespace-nowrap">{formatMoney(row.amount as string)}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="border-t border-[rgba(120,85,35,.15)] pt-2" />
+                    <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
+                      <span className="min-w-0">Расчётный баланс</span><span className="whitespace-nowrap">{formatMoney(r.expectedBalance)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
+                      <span className="min-w-0">Фактический баланс</span><span className="whitespace-nowrap">{formatMoney(r.actualBalance)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
+                      <span className="min-w-0">Расхождение</span>
+                      <span className={`whitespace-nowrap ${diff === 0n ? "text-emerald-700" : "text-rose-700"}`}>{diff > 0n ? "+" : diff < 0n ? "−" : ""}{formatMoney(diffAbs.toString())}</span>
+                    </div>
+
+                    <button type="button" className="text-sm font-semibold text-[#6b5536] underline" onClick={() => setReconDetailsOpen(v => !v)}>
+                      {reconDetailsOpen ? "Скрыть детали проверки" : "Показать детали проверки"}
+                    </button>
+
+                    {reconDetailsOpen && (
+                      <div className="rounded-xl bg-white/60 px-3 py-3 ring-1 ring-[rgba(120,85,35,.12)] space-y-2">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-[#8a765c]">Детали</div>
+                        <div className="grid gap-1 sm:grid-cols-2">
+                          <div><span className="text-slate-500">Операций в журнале:</span> {r.operationsCount ?? "—"}</div>
+                          <div><span className="text-slate-500">Операций, влияющих на баланс:</span> {r.balanceAffectingOperationsCount ?? "—"}</div>
+                          <div><span className="text-slate-500">Период:</span> {r.period?.from ? formatDate(r.period.from) : "—"}{r.period?.to ? ` — ${formatDate(r.period.to)}` : ""}</div>
+                          <div><span className="text-slate-500">Дни игры:</span> {r.period?.gameDayFrom ?? "—"}{r.period?.gameDayTo != null ? ` — ${r.period.gameDayTo}` : ""}</div>
+                        </div>
+                        <div className="text-xs text-[#7b6a54]">
+                          Примечание: COGS (себестоимость продаж) используется для расчёта прибыли, но не вычитается из баланса повторно — закупки уже уменьшили денежный баланс.
+                        </div>
+                        {r.issues && r.issues.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="font-semibold text-rose-700">Найденные проблемы ({r.issues.length}):</div>
+                            {r.issues.map((issue: any, i: number) => (
+                              <div key={`${issue.code}-${i}`} className="rounded-lg bg-rose-50 px-2 py-1 text-rose-700">
+                                {issue.message}
+                                {issue.operationId && <button type="button" className="ml-2 underline" onClick={() => { setSelectedOp(operations.find(o => o.id === issue.operationId) ?? null); setTab("history"); setMobileView("history"); }}>Открыть в истории</button>}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {(!r.issues || r.issues.length === 0) && status === "balanced" && (
+                          <div className="rounded-lg bg-emerald-50 px-2 py-2 text-emerald-700">Проблем не обнаружено. Цепочка баланса и суммы по категориям согласованы.</div>
+                        )}
+                        {status === "insufficient_data" && (
+                          <div className="rounded-lg bg-amber-50 px-2 py-2 text-amber-800">Проверка не подтверждает корректность баланса: недостаточно данных для достоверного вывода.</div>
+                        )}
+                      </div>
+                    )}
+
+                    {consistencyReport && (
+                      <div className="rounded-xl bg-white/70 px-3 py-3 ring-1 ring-[rgba(120,85,35,.16)] space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-bold">Отчёт проверки консистентности</div>
+                          <div className="text-xs text-[#8a765c]">{formatDate(consistencyReport.checkedAt)}</div>
+                        </div>
+                        <div className={`rounded-lg px-2 py-2 font-semibold ${consistencyReport.status === "balanced" ? "bg-emerald-50 text-emerald-700" : consistencyReport.status === "insufficient_data" ? "bg-amber-50 text-amber-800" : "bg-rose-50 text-rose-700"}`}>
+                          {consistencyReport.summary.message}
+                        </div>
+                        <div className="grid gap-1 sm:grid-cols-2">
+                          <div><span className="text-slate-500">Проверено операций:</span> {consistencyReport.operationsCount}</div>
+                          <div><span className="text-slate-500">Влияют на баланс:</span> {consistencyReport.balanceAffectingOperationsCount}</div>
+                          <div><span className="text-slate-500">Расчётный баланс:</span> {formatMoney(consistencyReport.totals.expectedBalance)}</div>
+                          <div><span className="text-slate-500">Фактический баланс:</span> {formatMoney(consistencyReport.totals.actualBalance)}</div>
+                          <div><span className="text-slate-500">Расхождение:</span> {formatMoney((BigInt(consistencyReport.totals.difference) < 0n ? (-BigInt(consistencyReport.totals.difference)).toString() : consistencyReport.totals.difference))}{BigInt(consistencyReport.totals.difference) > 0n ? " (факт больше)" : BigInt(consistencyReport.totals.difference) < 0n ? " (факт меньше)" : ""}</div>
+                          <div><span className="text-slate-500">Период:</span> {consistencyReport.period.from ? formatDate(consistencyReport.period.from) : "—"}{consistencyReport.period.to ? ` — ${formatDate(consistencyReport.period.to)}` : ""}</div>
+                        </div>
+                        <div className="text-xs text-[#7b6a54]">
+                          Проверки: формула {consistencyReport.checks.balanceFormulaMatches ? "OK" : "ошибка"}; цепочка балансов {consistencyReport.checks.chainConsistent ? "OK" : "ошибка"}; дельты операций {consistencyReport.checks.operationDeltasConsistent ? "OK" : "ошибка"}; баланс игры = последняя операция {consistencyReport.checks.lastOperationMatchesGameBalance === null ? "н/д" : consistencyReport.checks.lastOperationMatchesGameBalance ? "OK" : "ошибка"}.
+                        </div>
+                        {consistencyReport.issues.length > 0 ? (
+                          <div className="space-y-1">
+                            {consistencyReport.issues.map((issue, i) => (
+                              <div key={`${issue.code}-${i}`} className={`rounded-lg px-2 py-1 ${issue.severity === "error" ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-800"}`}>
+                                {issue.message}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="rounded-lg bg-emerald-50 px-2 py-2 text-emerald-700">Проблем не найдено.</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
           </main>
         )}
@@ -861,12 +1122,15 @@ export function App() {
                   </button>
                 </div>
                 <div id="history-filters" className={`history-filters ${mobileFiltersOpen ? "is-open" : ""}`}>
-                  <input className="game-input history-search" placeholder="Поиск по описанию" value={opQuery} onChange={e => setOpQuery(e.target.value)} aria-label="Поиск по описанию" />
+                  <input className="game-input history-search" placeholder="Поиск по товару или описанию" value={opQuery} onChange={e => setOpQuery(e.target.value)} aria-label="Поиск по товару или описанию" />
                   <select className="game-input history-type" value={opType} onChange={e => setOpType(e.target.value)} aria-label="Тип операции">
                     <option value="">Все типы</option>
                     {Object.entries(opTypeLabels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                   </select>
                   <button type="button" onClick={() => { void applyHistoryFilter(); setMobileFiltersOpen(false); }} className="btn-panel btn-panel--dark history-apply">Применить</button>
+                  {mode === "demo" && (
+                    <button type="button" onClick={() => { void handleSeedDemoOps(); setMobileFiltersOpen(false); }} className="btn-panel history-apply" disabled={busy}>+200 тест</button>
+                  )}
                 </div>
               </div>
 
@@ -874,56 +1138,102 @@ export function App() {
                 <table className="min-w-full text-sm history-table">
                   <thead>
                     <tr className="border-b border-[rgba(120,85,35,.18)] text-left text-[#8a765c]">
-                      <th className="py-2 pr-3">День</th>
-                      <th className="py-2 pr-3">Время</th>
-                      <th className="py-2 pr-3">Тип</th>
-                      <th className="py-2 pr-3">Описание</th>
-                      <th className="py-2 pr-3">Сумма</th>
-                      <th className="py-2 pr-3">Баланс после</th>
+                      <th className="py-2 pr-3 text-left">День</th>
+                      <th className="py-2 pr-3 text-left">Время</th>
+                      <th className="py-2 pr-3 text-left">Магазин</th>
+                      <th className="py-2 pr-3 text-left">Тип</th>
+                      <th className="py-2 pr-3 text-left">Товар / кол-во</th>
+                      <th className="py-2 pr-3 text-left">Описание</th>
+                      <th className="py-2 pr-3 text-left history-num">Сумма</th>
+                      <th className="py-2 pr-3 text-left history-num">Баланс после</th>
                       <th className="py-2 pr-3"></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {operations.map(op => (
-                      <tr key={op.id} className="border-b border-[rgba(120,85,35,.1)]">
-                        <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{op.gameDay ?? "-"}</td>
-                        <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{formatDate(op.createdAt)}</td>
-                        <td className="py-2 pr-3"><span className="rounded-full bg-[#f1e6d2] px-2 py-1 text-xs font-semibold text-[#4c3a22]">{opTypeLabels[op.type] || op.type}</span></td>
-                        <td className="py-2 pr-3 history-desc">{localizeOperationDescription(op.description)}</td>
-                        <td className={`py-2 pr-3 font-semibold whitespace-nowrap ${amountToneClass(op.type, op.amount)}`}>{formatSignedMoney(op.amount, op.type)}</td>
-                        <td className="py-2 pr-3 whitespace-nowrap">{formatMoney(op.balanceAfter)}</td>
-                        <td className="py-2 pr-3"><button type="button" onClick={() => setSelectedOp(op)} className="font-semibold text-brand-700 underline">Детали</button></td>
+                    {operations.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="py-6 text-center text-slate-500">Операций по выбранным условиям не найдено.</td>
                       </tr>
-                    ))}
+                    )}
+                    {operations.map(op => {
+                      const items = (op.sale?.items ?? op.purchase?.items ?? []) as Array<any>;
+                      const itemText = items.length
+                        ? items.map((it: any) => `${it.product?.name ?? "Товар"} x${it.quantity}`).join(", ")
+                        : (op.metadata?.productId ? `Товар x${op.metadata?.quantity ?? "-"}` : "—");
+                      return (
+                        <tr key={op.id} className="border-b border-[rgba(120,85,35,.1)]">
+                          <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{op.gameDay ?? "-"}</td>
+                          <td className="py-2 pr-3 whitespace-nowrap text-slate-500">{formatDate(op.createdAt)}</td>
+                          <td className="py-2 pr-3 whitespace-nowrap">{op.store?.name ?? "—"}</td>
+                          <td className="py-2 pr-3"><span className="rounded-full bg-[#f1e6d2] px-2 py-1 text-xs font-semibold text-[#4c3a22]">{opTypeLabels[op.type] || op.type}</span></td>
+                          <td className="py-2 pr-3 history-desc" title={itemText}>{itemText}</td>
+                          <td className="py-2 pr-3 history-desc">{localizeOperationDescription(op.description)}</td>
+                          <td className={`py-2 pr-3 font-semibold whitespace-nowrap history-num ${amountToneClass(op.type, op.amount)}`}>{formatSignedMoney(op.amount, op.type)}</td>
+                          <td className="py-2 pr-3 whitespace-nowrap history-num">{formatMoney(op.balanceAfter)}</td>
+                          <td className="py-2 pr-3"><button type="button" onClick={() => setSelectedOp(op)} className="history-detail-btn">Детали</button></td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
               <div className="history-cards">
-                {operations.map((op) => (
-                  <button key={op.id} type="button" className="history-card" onClick={() => setSelectedOp(op)}>
-                    <div className="history-card__left">
-                      <div className="history-card__title">{localizeOperationDescription(op.description)}</div>
-                      <div className="history-card__meta">
-                        <span className="history-card__type">{opTypeLabels[op.type] || op.type}</span>
-                        <span className="history-card__time">День {op.gameDay ?? "-"} · {formatDate(op.createdAt)}</span>
+                {operations.length === 0 && (
+                  <div className="history-empty">Операций по выбранным условиям не найдено.</div>
+                )}
+                {operations.map((op) => {
+                  const items = (op.sale?.items ?? op.purchase?.items ?? []) as Array<any>;
+                  const itemText = items.length
+                    ? items.map((it: any) => `${it.product?.name ?? "Товар"} x${it.quantity}`).join(", ")
+                    : (op.metadata?.productId ? `Товар x${op.metadata?.quantity ?? "-"}` : "");
+                  return (
+                    <button key={op.id} type="button" className="history-card" onClick={() => setSelectedOp(op)}>
+                      <div className="history-card__left">
+                        <div className="history-card__title">{localizeOperationDescription(op.description)}</div>
+                        <div className="history-card__meta">
+                          <span className="history-card__type">{opTypeLabels[op.type] || op.type}</span>
+                          <span className="history-card__time">День {op.gameDay ?? "-"} · {formatDate(op.createdAt)}</span>
+                          <span className="history-card__time">{op.store?.name ?? "—"}{itemText ? ` · ${itemText}` : ""}</span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="history-card__right">
-                      <div className={`history-card__amount ${amountToneClass(op.type, op.amount)}`}>{formatSignedMoney(op.amount, op.type)}</div>
-                      <div className="history-card__balance">{formatMoney(op.balanceAfter)}</div>
-                    </div>
-                  </button>
-                ))}
+                      <div className="history-card__right">
+                        <div className={`history-card__amount ${amountToneClass(op.type, op.amount)}`}>{formatSignedMoney(op.amount, op.type)}</div>
+                        <div className="history-card__balance">{formatMoney(op.balanceAfter)}</div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="mt-4 flex items-center gap-2 flex-wrap">
-                <button type="button" disabled={opPage <= 1 || busy} onClick={() => act(async () => { await loadAll(opPage - 1, opType, opQuery); })} className="btn-mini btn-mini--dark disabled:opacity-50">Назад</button>
-                <span className="text-sm text-[#7b6a54]">Страница {opPage} из {opPages}</span>
-                <button type="button" disabled={opPage >= opPages || busy} onClick={() => act(async () => { await loadAll(opPage + 1, opType, opQuery); })} className="btn-mini btn-mini--dark disabled:opacity-50">Вперёд</button>
+              <div className="history-pagination">
+                <button type="button" disabled={opPage <= 1 || busy} onClick={() => act(async () => { await loadAll(opPage - 1, opType, opQuery, undefined, opLimit); })} className="history-page-btn">Назад</button>
+                <span className="history-page-indicator">Страница {opPage} из {opPages}</span>
+                <label className="history-page-size">
+                  <span>На странице</span>
+                  <select
+                    className="game-input history-page-size__select"
+                    value={opLimit}
+                    onChange={(e) => {
+                      const next = Number(e.target.value) || 12;
+                      setOpLimit(next);
+                      void act(async () => { await loadAll(1, opType, opQuery, undefined, next); });
+                    }}
+                    disabled={busy}
+                    aria-label="Записей на странице"
+                  >
+                    {[10, 20, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </label>
+                <button type="button" disabled={opPage >= opPages || busy} onClick={() => act(async () => { await loadAll(opPage + 1, opType, opQuery, undefined, opLimit); })} className="history-page-btn">Вперёд</button>
               </div>
 
-              {selectedOp && (
+              {selectedOp && (() => {
+                const items = (selectedOp.sale?.items ?? selectedOp.purchase?.items ?? []) as Array<any>;
+                const itemText = items.length
+                  ? items.map((it: any) => `${it.product?.name ?? "Товар"} x${it.quantity}`).join(", ")
+                  : (selectedOp.metadata?.quantity ? `x${selectedOp.metadata.quantity}` : "—");
+                return (
                 <div className="mt-4 rounded-2xl border border-[rgba(120,85,35,.16)] bg-white/60 p-4">
                   <div className="flex items-center justify-between gap-3">
                     <h3 className="font-bold">Детали операции</h3>
@@ -932,14 +1242,17 @@ export function App() {
                   <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
                     <div><span className="text-slate-500">ID:</span> {selectedOp.id}</div>
                     <div><span className="text-slate-500">День:</span> {selectedOp.gameDay ?? "-"}</div>
+                    <div><span className="text-slate-500">Магазин:</span> {selectedOp.store?.name ?? "—"}</div>
                     <div><span className="text-slate-500">Тип:</span> {opTypeLabels[selectedOp.type] || selectedOp.type}</div>
                     <div><span className="text-slate-500">Сумма:</span> <span className={amountToneClass(selectedOp.type, selectedOp.amount)}>{formatSignedMoney(selectedOp.amount, selectedOp.type)}</span></div>
                     <div className="min-w-0"><span className="text-slate-500">Баланс до/после:</span> {formatMoney(selectedOp.balanceBefore)} → {formatMoney(selectedOp.balanceAfter)}</div>
+                    <div className="sm:col-span-2 min-w-0 break-words"><span className="text-slate-500">Товар / кол-во:</span> {itemText}</div>
                     <div className="sm:col-span-2 min-w-0 break-words"><span className="text-slate-500">Описание:</span> {localizeOperationDescription(selectedOp.description)}</div>
                     {selectedOp.metadata && <pre className="sm:col-span-2 overflow-auto rounded-lg bg-white p-2 text-xs ring-1 ring-slate-200">{JSON.stringify(selectedOp.metadata, null, 2)}</pre>}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </section>
           </main>
         )}
