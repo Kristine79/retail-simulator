@@ -17,6 +17,8 @@ import { automationRouter } from "./routes/automation.js";
 import { adaptationRouter } from "./routes/adaptation.js";
 import { progressionRouter } from "./routes/progression.js";
 import { listInventory } from "./services/inventory.service.js";
+import { prisma } from "./db/prisma.js";
+import { createHealthRouter } from "./routes/health.js";
 
 installBigIntJsonSerializer();
 
@@ -25,9 +27,9 @@ const app = express();
 app.use(cors({ origin: process.env.CLIENT_ORIGIN?.split(",") ?? true }));
 app.use(express.json());
 
-app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, service: "retail-simulator-server" });
-});
+app.use("/api/health", createHealthRouter(async () => {
+  await prisma.$queryRaw`SELECT 1`;
+}));
 
 app.use("/api/game", gameRouter);
 app.use("/api/stores", storesRouter);

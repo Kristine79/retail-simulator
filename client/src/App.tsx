@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./services/api";
 import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, SimulationResult } from "./types/game";
 import { formatDate, formatMoney, opTypeLabels, toKopecks } from "./utils/format";
+import { runIdempotent } from "./utils/idempotency";
 import { StoreScene, type SceneFlash } from "./components/StoreScene";
 import { EventFeed } from "./components/EventFeed";
 import { AssortmentPanel } from "./components/AssortmentPanel";
@@ -29,6 +30,7 @@ export function App() {
   const [recentOps, setRecentOps] = useState<Operation[]>([]);
   const [opTotal, setOpTotal] = useState(0);
   const [opPage, setOpPage] = useState(1);
+  const [opPages, setOpPages] = useState(1);
   const [opType, setOpType] = useState("");
   const [opQuery, setOpQuery] = useState("");
   const [tab, setTab] = useState<Tab>("shop");
@@ -101,6 +103,7 @@ export function App() {
     setOperations(opsRes.items);
     setOpTotal(opsRes.total);
     setOpPage(opsRes.page);
+    setOpPages(Math.max(1, opsRes.pages));
     setRecentOps(recentOpsRes.items);
     setVisits(visitsRes.visits);
     const waiting = visitsRes.visits.find(v => v.status === "WAITING") || null;
@@ -177,7 +180,8 @@ export function App() {
 
   const handleServe = () => act(async () => {
     if (!store || !visit || !game) return;
-    const res = await api.sell({ gameId: game.id, storeId: store.id, productId: visit.productId, quantity: visit.requestedQty, allowPartial: true, customerVisitId: visit.id });
+    const body = { gameId: game.id, storeId: store.id, productId: visit.productId, quantity: visit.requestedQty, allowPartial: true, customerVisitId: visit.id };
+    const res = await runIdempotent("sale", body, (key) => api.sell(body, key));
     await loadAll();
     if (res.sale && res.unmetDemand) {
       flashScene("info", `Частично: продано ${res.unmetDemand.servedQty} шт., не хватило ${res.unmetDemand.unmetQty}`);
@@ -196,7 +200,8 @@ export function App() {
     if (!store || !game) return;
     const qty = Math.max(1, Math.floor(Number(buyQty[productId] ?? 5)) || 1);
     const itemName = inventory.find((i) => i.productId === productId)?.product.name ?? "Товар";
-    const res = await api.purchase({ gameId: game.id, storeId: store.id, items: [{ productId, quantity: qty }] });
+    const body = { gameId: game.id, storeId: store.id, items: [{ productId, quantity: qty }] };
+    const res = await runIdempotent("purchase", body, (key) => api.purchase(body, key));
     await loadAll();
     flashScene("info", `Поставка: ${itemName} ×${qty} • списано ${formatMoney(res.operation.amount)}`);
     notify("ok", `Закупка проведена. Списано ${formatMoney(res.operation.amount)}`);
@@ -213,7 +218,8 @@ export function App() {
   const handleExpense = () => act(async () => {
     if (!store || !game) return;
     const amount = toKopecks(expenseAmount);
-    await api.addExpense({ gameId: game.id, storeId: store.id, category: expenseCategory, amount, description: expenseDesc || undefined });
+    const body = { gameId: game.id, storeId: store.id, category: expenseCategory, amount, description: expenseDesc || undefined };
+    await runIdempotent("expense", body, (key) => api.addExpense(body, key));
     setExpenseDesc("");
     await loadAll();
     notify("ok", "Операционный расход записан");
@@ -270,7 +276,8 @@ export function App() {
   const handleWithdraw = () => act(async () => {
     if (!store || !game) return;
     const amount = toKopecks(withdrawAmount);
-    await api.withdraw({ gameId: game.id, storeId: store.id, amount, description: "Личное изъятие владельца" });
+    const body = { gameId: game.id, storeId: store.id, amount, description: "Личное изъятие владельца" };
+    await runIdempotent("withdraw", body, (key) => api.withdraw(body, key));
     await loadAll();
     notify("ok", "Личное изъятие выполнено");
   });
@@ -287,6 +294,7 @@ export function App() {
     setRecentOps([]);
     setOpTotal(0);
     setOpPage(1);
+    setOpPages(1);
     setSelectedOp(null);
     setAutomationRules([]);
     setAutomationLogs([]);
@@ -388,6 +396,7 @@ export function App() {
                   setRecentOps([]);
                   setOpTotal(0);
                   setOpPage(1);
+                  setOpPages(1);
                   setOpType("");
                   setOpQuery("");
                   setSelectedOp(null);
@@ -683,8 +692,8 @@ export function App() {
 
               <div className="mt-4 flex items-center gap-2">
                 <button type="button" disabled={opPage <= 1 || busy} onClick={() => act(async () => { await loadAll(opPage - 1, opType, opQuery); })} className="btn-mini btn-mini--dark disabled:opacity-50">Назад</button>
-                <span className="text-sm text-[#7b6a54]">Страница {opPage}</span>
-                <button type="button" disabled={operations.length < 12 || busy} onClick={() => act(async () => { await loadAll(opPage + 1, opType, opQuery); })} className="btn-mini btn-mini--dark disabled:opacity-50">Вперёд</button>
+                <span className="text-sm text-[#7b6a54]">Страница {opPage} из {opPages}</span>
+                <button type="button" disabled={opPage >= opPages || busy} onClick={() => act(async () => { await loadAll(opPage + 1, opType, opQuery); })} className="btn-mini btn-mini--dark disabled:opacity-50">Вперёд</button>
               </div>
 
               {selectedOp && (

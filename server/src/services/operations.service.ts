@@ -1,6 +1,7 @@
 import { Prisma, OperationType } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
+import { parseDateRange } from "../validators/schemas.js";
 
 export interface OperationsQuery {
   storeId?: string;
@@ -15,6 +16,8 @@ export interface OperationsQuery {
 }
 
 export async function listOperations(gameId: string, query: OperationsQuery) {
+  const dateRange = parseDateRange({ from: query.from, to: query.to });
+
   if (query.storeId) {
     const store = await prisma.store.findFirst({ where: { id: query.storeId, gameId }, select: { id: true } });
     if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
@@ -27,10 +30,10 @@ export async function listOperations(gameId: string, query: OperationsQuery) {
   if (query.storeId) where.storeId = query.storeId;
   if (query.type) where.type = query.type;
   if (query.gameDay !== undefined && Number.isInteger(query.gameDay) && query.gameDay >= 0) where.gameDay = query.gameDay;
-  if (query.from || query.to) {
+  if (dateRange.from || dateRange.to) {
     where.createdAt = {};
-    if (query.from) where.createdAt.gte = new Date(query.from);
-    if (query.to) where.createdAt.lte = new Date(query.to);
+    if (dateRange.from) where.createdAt.gte = dateRange.from;
+    if (dateRange.to) where.createdAt.lte = dateRange.to;
   }
   if (query.q) {
     where.description = { contains: query.q, mode: "insensitive" };

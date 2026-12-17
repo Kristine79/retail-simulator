@@ -1,7 +1,10 @@
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
+import { parseDateRange } from "../validators/schemas.js";
 
 export async function getFinanceSummary(gameId: string, storeId?: string, from?: string, to?: string) {
+  const dateRange = parseDateRange({ from, to });
+
   const game = await prisma.game.findUnique({ where: { id: gameId } });
   if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
   if (storeId !== undefined) {
@@ -9,9 +12,9 @@ export async function getFinanceSummary(gameId: string, storeId?: string, from?:
     if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
   }
 
-  const dateFilter = from || to ? {
-    ...(from ? { gte: new Date(from) } : {}),
-    ...(to ? { lte: new Date(to) } : {}),
+  const dateFilter = dateRange.from || dateRange.to ? {
+    ...(dateRange.from ? { gte: dateRange.from } : {}),
+    ...(dateRange.to ? { lte: dateRange.to } : {}),
   } : undefined;
 
   // Metrics are scoped to the selected store/period. The company balance is shared by all
