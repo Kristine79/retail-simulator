@@ -58,8 +58,14 @@ describe("scoped reset", () => {
     const g2OpsBefore = await prisma.operation.count({ where: { gameId: g2.gameId } });
     const g2InvBefore = await prisma.inventory.findMany({ where: { store: { gameId: g2.gameId } } });
     const g2CustBefore = await prisma.customer.count({ where: { gameId: g2.gameId } });
+    const catalogBefore = await prisma.product.findMany({ orderBy: { id: "asc" } });
 
     await resetGameData(prisma, g1.gameId, "RESET_A");
+    const catalogAfter = await prisma.product.findMany({ orderBy: { id: "asc" } });
+    const catalogAfterById = new Map(catalogAfter.map((p) => [p.id, p]));
+    for (const product of catalogBefore) {
+      expect(catalogAfterById.get(product.id)).toEqual(product);
+    }
 
     // game1 reset to initial state
     const g1After = await prisma.game.findUniqueOrThrow({ where: { id: g1.gameId } });

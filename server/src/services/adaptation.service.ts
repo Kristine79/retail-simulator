@@ -26,9 +26,9 @@ export interface DemandCoefficientView {
   changed: boolean;
 }
 
-export async function getDemandCoefficients(storeId: string) {
-  const store = await prisma.store.findUnique({ where: { id: storeId } });
-  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
+export async function getDemandCoefficients(storeId: string, gameId: string) {
+  const store = await prisma.store.findFirst({ where: { id: storeId, gameId } });
+  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
 
   const [params, products] = await Promise.all([
     prisma.adaptationParameter.findMany({ where: { storeId }, include: { product: true }, orderBy: { product: { name: "asc" } } }),

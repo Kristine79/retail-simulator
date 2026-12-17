@@ -88,7 +88,7 @@ describe("P1.1d demand adaptation", () => {
   it("reset returns coefficients to 1.0", async () => {
     const reset = await resetDemandCoefficients({ gameId, storeId });
     expect(reset.ok).toBe(true);
-    const coeffs = await getDemandCoefficients(storeId);
+    const coeffs = await getDemandCoefficients(storeId, gameId);
     for (const c of coeffs.coefficients) {
       expect(c.demandCoefficient).toBe(1);
     }

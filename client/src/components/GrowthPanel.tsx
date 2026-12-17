@@ -116,7 +116,7 @@ export function GrowthPanel({
           </div>
           <div className="mt-1 text-xs text-[#4d3c26]">
             Точек: {progressionStatus?.storesCount ?? game.stores?.length ?? 0} / {progressionStatus?.maxStores ?? 3}. Стоимость открытия:{" "}
-            {formatMoney(progressionStatus?.branchOpenCost ?? "3000000")}.
+            {formatMoney(progressionStatus?.branchOpenCost ?? "200000")}.
           </div>
           <div className="mt-1 text-[11px] text-[#7b6a54]">
             Общий баланс компании: {formatMoney(game.balance)} (общий для всех точек).
@@ -127,13 +127,13 @@ export function GrowthPanel({
             disabled={busy || !progressionStatus?.canOpenBranch}
             className="btn-panel btn-panel--teal mt-3 w-full"
           >
-            Открыть филиал за {formatMoney(progressionStatus?.branchOpenCost ?? "3000000")}
+            Открыть филиал за {formatMoney(progressionStatus?.branchOpenCost ?? "200000")}
           </button>
           {!progressionStatus?.canOpenBranch && (
             <div className="mt-2 text-[11px] text-[#7b6a54]">
               {(progressionStatus?.storesCount ?? 0) >= (progressionStatus?.maxStores ?? 3)
                 ? "Достигнут лимит точек."
-                : BigInt(game.balance) < BigInt(progressionStatus?.branchOpenCost ?? "3000000")
+                : BigInt(game.balance) < BigInt(progressionStatus?.branchOpenCost ?? "200000")
                   ? "Недостаточно средств на общем балансе."
                   : "Открытие доступно только при выполнении условий."}
             </div>

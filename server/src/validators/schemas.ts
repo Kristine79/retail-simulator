@@ -13,6 +13,7 @@ const moneyString = z.union([z.string().regex(/^\d+$/), z.number().int().nonnega
 const positiveMoney = z.union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive()]).transform((v) => String(v));
 
 export const createPurchaseSchema = z.object({
+  gameId: z.string().min(1),
   storeId: z.string().min(1),
   supplier: z.string().min(1).optional(),
   idempotencyKey: z.string().min(1).optional(),
@@ -24,6 +25,7 @@ export const createPurchaseSchema = z.object({
 });
 
 export const createSaleSchema = z.object({
+  gameId: z.string().min(1),
   storeId: z.string().min(1),
   productId: z.string().min(1),
   quantity: z.number().int().positive(),
@@ -33,7 +35,7 @@ export const createSaleSchema = z.object({
 });
 
 export const createExpenseSchema = z.object({
-  gameId: z.string().min(1).optional(),
+  gameId: z.string().min(1),
   storeId: z.string().min(1).optional(),
   category: z.enum(["RENT", "UTILITIES", "SALARY", "TAXES", "MARKETING", "OTHER"]),
   amount: positiveMoney,
@@ -42,7 +44,7 @@ export const createExpenseSchema = z.object({
 });
 
 export const createWithdrawalSchema = z.object({
-  gameId: z.string().min(1).optional(),
+  gameId: z.string().min(1),
   storeId: z.string().min(1).optional(),
   amount: positiveMoney,
   description: z.string().max(500).optional(),
@@ -59,6 +61,7 @@ export const simulateSchema = z.object({
 });
 
 export const upsertAutomationRuleSchema = z.object({
+  gameId: z.string().min(1),
   storeId: z.string().min(1),
   productId: z.string().min(1),
   isEnabled: z.boolean(),
@@ -91,4 +94,9 @@ export const openBranchSchema = z.object({
   gameId: z.string().min(1),
   name: z.string().trim().min(1).max(80).optional(),
   idempotencyKey: z.string().trim().min(1).max(200),
+});
+
+
+export const updateProductPriceSchema = z.object({
+  sellingPrice: positiveMoney,
 });

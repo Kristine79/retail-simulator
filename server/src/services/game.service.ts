@@ -48,7 +48,8 @@ export async function advanceDay(gameId: string, idempotencyKey?: string) {
     include: { game: { include: { stores: { orderBy: { createdAt: "asc" } } } } },
   });
   if (existing) {
-    if (existing.gameId !== gameId || existing.type !== OperationType.SYSTEM) {
+    const meta = (existing.metadata ?? {}) as any;
+    if (existing.gameId !== gameId || existing.type !== OperationType.SYSTEM || meta?.kind !== "DAY_ADVANCE") {
       throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
     }
     return { game: existing.game, day: existing.game.currentDay, idempotent: true };
@@ -88,8 +89,15 @@ export async function advanceDay(gameId: string, idempotencyKey?: string) {
           where: { idempotencyKey },
           include: { game: { include: { stores: { orderBy: { createdAt: "asc" } } } } },
         });
-        if (existing && existing.gameId === gameId && existing.type === OperationType.SYSTEM) {
-          return { game: existing.game, day: existing.game.currentDay, idempotent: true };
+        if (existing) {
+          const meta = (existing.metadata ?? {}) as any;
+          if (existing.gameId === gameId && existing.type === OperationType.SYSTEM && meta?.kind === "DAY_ADVANCE") {
+            return { game: existing.game, day: existing.game.currentDay, idempotent: true };
+          }
+          throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+        }
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+          throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
         }
         // P2034 can mean the transaction rolled back before commit; safe to retry once with same key.
         if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034" && attempt === 0) {

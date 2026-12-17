@@ -2223,3 +2223,37 @@ body {
 
 
 
+
+/* Help / tips */
+.help-overlay, .tip-overlay {
+  position: fixed; inset: 0; background: rgba(20,16,10,.35);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px; z-index: 80;
+}
+.help-modal {
+  width: min(720px, 100%); max-height: min(84vh, 760px); overflow: auto;
+  background: #fffaf0; border: 1px solid rgba(120,85,35,.2);
+  border-radius: 22px; box-shadow: 0 20px 60px rgba(20,16,10,.28); padding: 18px;
+}
+.help-modal__head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom: 14px; }
+.help-modal__title { font-size: 22px; font-weight: 800; color: #2c2418; }
+.help-modal__sub { font-size: 13px; color: #7b6a54; margin-top: 2px; }
+.help-list { display: grid; gap: 10px; }
+.help-item { display:flex; gap: 12px; padding: 12px 12px; background: rgba(255,255,255,.72); border: 1px solid rgba(120,85,35,.12); border-radius: 14px; }
+.help-item__n { width: 28px; height: 28px; flex-shrink:0; border-radius: 999px; background: #2f6f62; color:#fff; display:flex; align-items:center; justify-content:center; font-size: 13px; font-weight: 800; }
+.help-item__t { font-size: 14px; font-weight: 800; color:#2c2418; }
+.help-item__p { margin-top: 3px; font-size: 13px; line-height: 1.45; color:#5f4f39; }
+.tip-card { width: min(420px, 100%); background:#fffaf0; border:1px solid rgba(120,85,35,.2); border-radius: 18px; box-shadow: 0 16px 40px rgba(20,16,10,.24); padding: 16px; }
+.tip-card__title { font-size: 16px; font-weight: 800; color:#2c2418; }
+.tip-card__text { margin-top: 8px; font-size: 13px; line-height: 1.5; color:#5f4f39; }
+.info-dot { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; margin-left:6px; border-radius:999px; border:1px solid rgba(120,85,35,.28); background: rgba(255,255,255,.55); color:#6a563b; font-size:11px; font-weight:800; cursor:pointer; vertical-align: middle; flex-shrink:0; }
+.info-dot:hover { background:#fff; }
+.info-dot--dark { border-color: rgba(255,255,255,.25); background: rgba(255,255,255,.08); color:#e9ddc7; }
+.hud-stat__label { display:flex; align-items:center; gap:4px; }
+.panel-title-row { display:flex; align-items:center; gap:6px; }
+@media (max-width: 767px) {
+  .help-modal { padding: 14px; border-radius: 18px; }
+  .help-modal__title { font-size: 19px; }
+  .help-item { padding: 10px; }
+}
+.tip-inline { margin-top: 8px; margin-bottom: 8px; padding: 9px 11px; border-radius: 10px; background: #fff6dd; border: 1px solid rgba(227,155,27,.25); color: #5f4f39; font-size: 12px; line-height: 1.45; }

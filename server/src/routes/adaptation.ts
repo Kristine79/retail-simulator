@@ -7,8 +7,9 @@ export const adaptationRouter = Router();
 adaptationRouter.get("/", async (req, res, next) => {
   try {
     const storeId = String(req.query.storeId ?? "");
-    if (!storeId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "storeId обязателен" } });
-    const data = await getDemandCoefficients(storeId);
+    const gameId = String(req.query.gameId ?? "");
+    if (!storeId || !gameId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "gameId и storeId обязательны" } });
+    const data = await getDemandCoefficients(storeId, gameId);
     res.json(data);
   } catch (e) { next(e); }
 });

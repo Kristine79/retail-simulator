@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { listProducts, updateProductPrice } from "../services/product.service.js";
+import { parseBody, updateProductPriceSchema } from "../validators/schemas.js";
 
 export const productsRouter = Router();
 
@@ -12,7 +13,8 @@ productsRouter.get("/", async (_req, res, next) => {
 
 productsRouter.patch("/:id", async (req, res, next) => {
   try {
-    const product = await updateProductPrice(req.params.id, req.body?.sellingPrice);
+    const body = parseBody(updateProductPriceSchema, req.body ?? {});
+    const product = await updateProductPrice(req.params.id, body.sellingPrice);
     res.json({ product });
   } catch (e) { next(e); }
 });

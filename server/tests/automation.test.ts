@@ -53,8 +53,8 @@ afterAll(async () => { await cleanup(); await prisma.$disconnect(); });
 
 describe("P1.1c automation", () => {
   it("upserts single rule per store+product (no duplicate active rules)", async () => {
-    const r1 = await upsertAutomationRule({ storeId, productId: p1, isEnabled: true, minimumStock: 1, orderQuantity: 3 });
-    const r2 = await upsertAutomationRule({ storeId, productId: p1, isEnabled: true, minimumStock: 2, orderQuantity: 4 });
+    const r1 = await upsertAutomationRule({ gameId, storeId, productId: p1, isEnabled: true, minimumStock: 1, orderQuantity: 3 });
+    const r2 = await upsertAutomationRule({ gameId, storeId, productId: p1, isEnabled: true, minimumStock: 2, orderQuantity: 4 });
     expect(r2.id).toBe(r1.id);
     const rules = await prisma.automationRule.findMany({ where: { storeId, productId: p1 } });
     expect(rules).toHaveLength(1);
@@ -65,9 +65,9 @@ describe("P1.1c automation", () => {
   it("triggers auto-purchase after sale when threshold reached and logs SUCCESS", { timeout: 60000 }, async () => {
     await prisma.inventory.update({ where: { storeId_productId: { storeId, productId: p1 } }, data: { quantity: 2 } });
     await prisma.game.update({ where: { id: gameId }, data: { balance: 10000n } });
-    await upsertAutomationRule({ storeId, productId: p1, isEnabled: true, minimumStock: 1, orderQuantity: 2 });
+    await upsertAutomationRule({ gameId, storeId, productId: p1, isEnabled: true, minimumStock: 1, orderQuantity: 2 });
 
-    const res: any = await createSale({ storeId, productId: p1, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-1-${RUN}` });
+    const res: any = await createSale({ gameId, storeId, productId: p1, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-1-${RUN}` });
     expect(res.sale).toBeTruthy();
 
     const inv = await prisma.inventory.findUniqueOrThrow({ where: { storeId_productId: { storeId, productId: p1 } } });
@@ -89,7 +89,7 @@ describe("P1.1c automation", () => {
     const beforeAuto = await prisma.operation.count({ where: { gameId, type: OperationType.AUTOMATION_PURCHASE } });
     const beforeLogs = await prisma.automationLog.count({ where: { rule: { storeId, productId: p1 } } });
 
-    const res: any = await createSale({ storeId, productId: p1, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-1-${RUN}` });
+    const res: any = await createSale({ gameId, storeId, productId: p1, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-1-${RUN}` });
     expect(res.idempotent).toBe(true);
 
     const afterAuto = await prisma.operation.count({ where: { gameId, type: OperationType.AUTOMATION_PURCHASE } });
@@ -116,7 +116,7 @@ describe("P1.1c automation", () => {
     const rule = await prisma.automationRule.create({ data: { storeId: s.id, productId: prod.id, isEnabled: true, minimumStock: 1, orderQuantity: 3 } });
 
     const beforeBalance = (await prisma.game.findUniqueOrThrow({ where: { id: g.id } })).balance;
-    const res: any = await createSale({ storeId: s.id, productId: prod.id, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-nofunds-${RUN}` });
+    const res: any = await createSale({ gameId: g.id, storeId: s.id, productId: prod.id, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-nofunds-${RUN}` });
     expect(res.sale).toBeTruthy(); // sale completed
     const afterSale = await prisma.game.findUniqueOrThrow({ where: { id: g.id } });
     // balance increased by sale revenue (9000) only, no purchase deduction
@@ -129,7 +129,7 @@ describe("P1.1c automation", () => {
     expect((logs1[0].metadata as any)?.reason).toBe("INSUFFICIENT_FUNDS");
 
     // repeat same sale idempotent request - should not create another FAILED log / no retry loop
-    const res2: any = await createSale({ storeId: s.id, productId: prod.id, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-nofunds-${RUN}` });
+    const res2: any = await createSale({ gameId: g.id, storeId: s.id, productId: prod.id, quantity: 1, allowPartial: true, idempotencyKey: `auto-sale-nofunds-${RUN}` });
     expect(res2.idempotent).toBe(true);
     const logs2 = (await prisma.automationLog.findMany({ where: { ruleId: rule.id } }))
       .filter(l => (l.metadata as any)?.triggerOperationId === (res.operation as any).id);
@@ -159,10 +159,10 @@ describe("P1.1c automation", () => {
     // setup fresh product state
     await prisma.inventory.update({ where: { storeId_productId: { storeId, productId: p1 } }, data: { quantity: 5, averageCost: 1000n } });
     await prisma.game.update({ where: { id: gameId }, data: { balance: 50000n } });
-    const rule = await upsertAutomationRule({ storeId, productId: p1, isEnabled: true, minimumStock: 10, orderQuantity: 2 });
+    const rule = await upsertAutomationRule({ gameId, storeId, productId: p1, isEnabled: true, minimumStock: 10, orderQuantity: 2 });
 
     // create a real SALE operation as trigger
-    const saleRes: any = await createSale({ storeId, productId: p1, quantity: 1, allowPartial: true, idempotencyKey: `auto-recover-sale-${RUN}` });
+    const saleRes: any = await createSale({ gameId, storeId, productId: p1, quantity: 1, allowPartial: true, idempotencyKey: `auto-recover-sale-${RUN}` });
     const triggerOperationId = (saleRes.operation as any).id;
     const eventKey = `auto:${rule.id}:${triggerOperationId}`;
 

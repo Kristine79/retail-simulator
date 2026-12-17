@@ -15,6 +15,11 @@ export interface OperationsQuery {
 }
 
 export async function listOperations(gameId: string, query: OperationsQuery) {
+  if (query.storeId) {
+    const store = await prisma.store.findFirst({ where: { id: query.storeId, gameId }, select: { id: true } });
+    if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
+  }
+
   const page = Math.max(1, query.page ?? 1);
   const limit = Math.min(100, Math.max(1, query.limit ?? 20));
   const where: Prisma.OperationWhereInput = { gameId };

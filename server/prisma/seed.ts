@@ -16,12 +16,12 @@ type SeedProduct = {
 };
 
 const defaultProducts: SeedProduct[] = [
-  { name: "Вода 0.5л", category: "Напитки", description: "Питьевая вода", purchasePrice: 2000n, sellingPrice: 3500n, initialQty: 20 },
-  { name: "Хлеб", category: "Еда", description: "Свежий батон", purchasePrice: 2500n, sellingPrice: 4500n, initialQty: 15 },
-  { name: "Молоко 1л", category: "Молочка", description: "Молоко 3.2%", purchasePrice: 5500n, sellingPrice: 8500n, initialQty: 12 },
-  { name: "Шоколад", category: "Сладости", description: "Молочный шоколад", purchasePrice: 4000n, sellingPrice: 7000n, initialQty: 18 },
-  { name: "Кофе баночный", category: "Напитки", description: "Холодный кофе", purchasePrice: 7000n, sellingPrice: 12000n, initialQty: 10 },
-  { name: "Чипсы", category: "Снеки", description: "Картофельные чипсы", purchasePrice: 4500n, sellingPrice: 8000n, initialQty: 14 },
+  { name: "Вода 0.5л", category: "Напитки", description: "Питьевая вода", purchasePrice: 2000n, sellingPrice: 13000n, initialQty: 20 },
+  { name: "Хлеб", category: "Еда", description: "Свежий батон", purchasePrice: 2500n, sellingPrice: 15000n, initialQty: 15 },
+  { name: "Молоко 1л", category: "Молочка", description: "Молоко 3.2%", purchasePrice: 5500n, sellingPrice: 18000n, initialQty: 12 },
+  { name: "Шоколад", category: "Сладости", description: "Молочный шоколад", purchasePrice: 4000n, sellingPrice: 20000n, initialQty: 18 },
+  { name: "Кофе баночный", category: "Напитки", description: "Холодный кофе", purchasePrice: 7000n, sellingPrice: 25000n, initialQty: 10 },
+  { name: "Чипсы", category: "Снеки", description: "Картофельные чипсы", purchasePrice: 4500n, sellingPrice: 16000n, initialQty: 14 },
 ];
 
 const defaultCustomers = [
@@ -32,19 +32,21 @@ const defaultCustomers = [
   { name: "Маша", archetype: "family", avatar: "👩", preferences: { categories: ["Еда", "Молочка", "Сладости"] } },
 ];
 
-async function ensureProducts(db: Db) {
+async function ensureProducts(db: Db, syncExisting: boolean) {
   const result: { id: string; name: string; purchasePrice: bigint; sellingPrice: bigint; initialQty: number }[] = [];
   for (const p of defaultProducts) {
     const existing = await db.product.findFirst({ where: { name: p.name } });
     const product = existing
-      ? await db.product.update({ where: { id: existing.id }, data: { category: p.category, description: p.description, purchasePrice: p.purchasePrice, sellingPrice: p.sellingPrice, isActive: true } })
+      ? (syncExisting
+        ? await db.product.update({ where: { id: existing.id }, data: { category: p.category, description: p.description, purchasePrice: p.purchasePrice, sellingPrice: p.sellingPrice, isActive: true } })
+        : existing)
       : await db.product.create({ data: { name: p.name, category: p.category, description: p.description, purchasePrice: p.purchasePrice, sellingPrice: p.sellingPrice } });
     result.push({ id: product.id, name: product.name, purchasePrice: product.purchasePrice, sellingPrice: product.sellingPrice, initialQty: p.initialQty });
   }
   return result;
 }
 
-async function createInitialStateForGame(db: Db, gameId: string, name: string) {
+async function createInitialStateForGame(db: Db, gameId: string, name: string, syncExistingProducts = false) {
   await db.game.update({
     where: { id: gameId },
     data: { name, currentStage: GameStage.KIOSK, currentDay: 0, balance: INITIAL_BALANCE, initialBalance: INITIAL_BALANCE },
@@ -68,7 +70,7 @@ async function createInitialStateForGame(db: Db, gameId: string, name: string) {
     },
   });
 
-  const products = await ensureProducts(db);
+  const products = await ensureProducts(db, syncExistingProducts);
   for (const p of products) {
     const avgCost = calcWac(0, 0n, p.initialQty, p.purchasePrice);
     await db.inventory.create({ data: { storeId: store.id, productId: p.id, quantity: p.initialQty, averageCost: avgCost } });
@@ -158,7 +160,7 @@ export async function seedInitialDatabase(db: PrismaClient, name = process.env.D
   const game = await db.game.create({
     data: { name, currentStage: GameStage.KIOSK, balance: INITIAL_BALANCE, initialBalance: INITIAL_BALANCE },
   });
-  return createInitialStateForGame(db, game.id, name);
+  return createInitialStateForGame(db, game.id, name, true);
 }
 
 async function main() {

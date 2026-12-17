@@ -1,6 +1,14 @@
 import { prisma } from "../db/prisma.js";
+import { AppError } from "../middleware/error-handler.js";
 
 export async function getFinanceSummary(gameId: string, storeId?: string, from?: string, to?: string) {
+  const game = await prisma.game.findUnique({ where: { id: gameId } });
+  if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
+  if (storeId !== undefined) {
+    const store = await prisma.store.findFirst({ where: { id: storeId, gameId }, select: { id: true } });
+    if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
+  }
+
   const dateFilter = from || to ? {
     ...(from ? { gte: new Date(from) } : {}),
     ...(to ? { lte: new Date(to) } : {}),
@@ -8,8 +16,7 @@ export async function getFinanceSummary(gameId: string, storeId?: string, from?:
 
   // Metrics are scoped to the selected store/period. The company balance is shared by all
   // stores, so ledger reconciliation always uses every operation of the game.
-  const [game, ledgerOperations, salesAgg, purchaseAgg, expenseAgg, withdrawalAgg] = await Promise.all([
-    prisma.game.findUniqueOrThrow({ where: { id: gameId } }),
+  const [ledgerOperations, salesAgg, purchaseAgg, expenseAgg, withdrawalAgg] = await Promise.all([
     prisma.operation.findMany({ where: { gameId }, orderBy: { createdAt: "asc" } }),
     prisma.sale.aggregate({
       where: { store: storeId ? { id: storeId, gameId } : { gameId }, ...(dateFilter ? { createdAt: dateFilter } : {}) },

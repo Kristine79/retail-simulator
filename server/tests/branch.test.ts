@@ -71,17 +71,17 @@ describe("P1.2b open branch (backend)", () => {
   });
 
   it("rejects when insufficient funds", async () => {
-    const g = await prisma.game.create({ data: { name: `TEST_P12B_NOFUNDS_${RUN}`, currentStage: "CHAIN", currentDay: 10, balance: 2_000_000n, initialBalance: 5_000_000n } });
+    const g = await prisma.game.create({ data: { name: `TEST_P12B_NOFUNDS_${RUN}`, currentStage: "CHAIN", currentDay: 10, balance: 100_000n, initialBalance: 5_000_000n } });
     const s = await prisma.store.create({ data: { gameId: g.id, name: "S", type: "SHOP", stage: "CHAIN" } });
     await expect(openBranch({ gameId: g.id, idempotencyKey: `nofunds-${RUN}` })).rejects.toMatchObject({ code: "INSUFFICIENT_FUNDS" });
     const after = await prisma.game.findUniqueOrThrow({ where: { id: g.id } });
-    expect(after.balance).toBe(2_000_000n);
+    expect(after.balance).toBe(100_000n);
     expect(await prisma.store.count({ where: { gameId: g.id } })).toBe(1);
     await prisma.store.delete({ where: { id: s.id } });
     await prisma.game.delete({ where: { id: g.id } });
   });
 
-  it("opens branch on CHAIN with 30 000 cost, zero inventory, expense/op records", async () => {
+  it("opens branch on CHAIN with 2 000 cost, zero inventory, expense/op records", async () => {
     const before = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
     const res = await openBranch({ gameId, idempotencyKey: `open-1-${RUN}` });
     expect(res.idempotent).toBe(false);
@@ -90,16 +90,16 @@ describe("P1.2b open branch (backend)", () => {
     expect(res.store!.stage).toBe("CHAIN");
 
     const after = await prisma.game.findUniqueOrThrow({ where: { id: gameId }, include: { stores: { orderBy: { createdAt: "asc" } } } });
-    expect(after.balance).toBe(before.balance - 3_000_000n);
+    expect(after.balance).toBe(before.balance - 200_000n);
     expect(after.stores.length).toBe(2);
 
     const op = await prisma.operation.findUnique({ where: { id: res.operation.id }, include: { expense: true } });
     expect(op?.type).toBe(OperationType.OPERATING_EXPENSE);
-    expect(op?.amount).toBe(3_000_000n);
+    expect(op?.amount).toBe(200_000n);
     expect(op?.balanceBefore).toBe(before.balance);
-    expect(op?.balanceAfter).toBe(before.balance - 3_000_000n);
+    expect(op?.balanceAfter).toBe(before.balance - 200_000n);
     expect(op?.expense?.category).toBe(ExpenseCategory.OTHER);
-    expect(op?.expense?.amount).toBe(3_000_000n);
+    expect(op?.expense?.amount).toBe(200_000n);
     expect(op?.idempotencyKey).toBe(`open-1-${RUN}`);
 
     const branchInv = await prisma.inventory.findMany({ where: { storeId: res.store!.id } });
@@ -162,7 +162,7 @@ describe("P1.2b open branch (backend)", () => {
     expect(status.storesCount).toBe(3);
     expect(status.maxStores).toBe(3);
     expect(status.canOpenBranch).toBe(false);
-    expect(status.branchOpenCost).toBe("3000000");
+    expect(status.branchOpenCost).toBe("200000");
   });
 
   it("reset after multiple stores returns single KIOSK store and clean state", async () => {

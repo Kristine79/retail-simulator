@@ -5,7 +5,7 @@ import { parseMoneyToKopecks } from "../utils/money.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
 
 export interface CreateExpenseInput {
-  gameId?: string;
+  gameId: string;
   storeId?: string;
   category: ExpenseCategory;
   amount: string | number | bigint;
@@ -14,6 +14,37 @@ export interface CreateExpenseInput {
 }
 
 const ALLOWED = new Set(Object.values(ExpenseCategory));
+
+type ExistingExpenseOperation = {
+  gameId: string;
+  storeId: string | null;
+  type: OperationType;
+  amount: bigint;
+  description: string;
+  metadata: Prisma.JsonValue;
+  expense: { category: ExpenseCategory } | null;
+};
+
+function assertExpenseIdempotencyMatch(
+  existing: ExistingExpenseOperation,
+  input: CreateExpenseInput,
+  amount: bigint,
+  description: string,
+) {
+  const meta = (existing.metadata ?? {}) as any;
+  const existingCategory = existing.expense?.category ?? meta.category;
+  if (
+    existing.gameId !== input.gameId ||
+    (existing.storeId ?? null) !== (input.storeId ?? null) ||
+    existing.type !== OperationType.OPERATING_EXPENSE ||
+    meta?.kind === "BRANCH_OPEN" ||
+    existing.amount !== amount ||
+    existingCategory !== input.category ||
+    existing.description !== description
+  ) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+  }
+}
 
 export async function createExpense(input: CreateExpenseInput) {
   const amount = parseMoneyToKopecks(input.amount);
@@ -25,13 +56,17 @@ export async function createExpense(input: CreateExpenseInput) {
   if (input.storeId !== undefined && (typeof input.storeId !== "string" || !input.storeId.trim())) {
     throw new AppError(400, "VALIDATION_ERROR", "storeId не может быть пустым");
   }
-  if (input.gameId !== undefined && (typeof input.gameId !== "string" || !input.gameId.trim())) {
-    throw new AppError(400, "VALIDATION_ERROR", "gameId не может быть пустым");
+  if (!input.gameId || typeof input.gameId !== "string") {
+    throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
   }
+  const description = input.description?.trim() || `Операционный расход: ${input.category}`;
 
   if (input.idempotencyKey) {
     const existing = await prisma.operation.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { expense: true } });
-    if (existing) return { operation: existing, expense: existing.expense, idempotent: true };
+    if (existing) {
+      assertExpenseIdempotencyMatch(existing, input, amount, description);
+      return { operation: existing, expense: existing.expense, idempotent: true };
+    }
   }
 
   try {
@@ -39,18 +74,10 @@ export async function createExpense(input: CreateExpenseInput) {
       let store: { id: string; gameId: string } | null = null;
       if (input.storeId) {
         store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, gameId: true } });
-        if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
+        if (!store || store.gameId !== input.gameId) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
       }
 
-      const gameId = store?.gameId ?? input.gameId;
-      if (!gameId) {
-        throw new AppError(400, "VALIDATION_ERROR", "Нужно указать storeId или gameId");
-      }
-      if (store && input.gameId && input.gameId !== store.gameId) {
-        throw new AppError(400, "VALIDATION_ERROR", "gameId не совпадает с магазином");
-      }
-
-      const game = await tx.game.findUnique({ where: { id: gameId } });
+      const game = await tx.game.findUnique({ where: { id: input.gameId } });
       if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
 
       if (game.balance < amount) {
@@ -61,7 +88,6 @@ export async function createExpense(input: CreateExpenseInput) {
 
       const balanceBefore = game.balance;
       const balanceAfter = game.balance - amount;
-      const description = input.description?.trim() || `Операционный расход: ${input.category}`;
 
       const operation = await tx.operation.create({
         data: {
@@ -74,7 +100,7 @@ export async function createExpense(input: CreateExpenseInput) {
           gameDay: game.currentDay,
           description,
           idempotencyKey: input.idempotencyKey,
-          metadata: { category: input.category },
+          metadata: { kind: "OPERATING_EXPENSE", category: input.category },
         },
       });
       const expense = await tx.expense.create({ data: { storeId: store?.id, operationId: operation.id, category: input.category, amount, description } });
@@ -84,7 +110,10 @@ export async function createExpense(input: CreateExpenseInput) {
   } catch (err) {
     if (input.idempotencyKey && isIdempotencyConflict(err)) {
       const existing = await prisma.operation.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { expense: true } });
-      if (existing) return { operation: existing, expense: existing.expense, idempotent: true };
+      if (existing) {
+        assertExpenseIdempotencyMatch(existing, input, amount, description);
+        return { operation: existing, expense: existing.expense, idempotent: true };
+      }
     }
     throw err;
   }

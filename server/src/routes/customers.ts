@@ -6,8 +6,9 @@ export const customersRouter = Router();
 customersRouter.get("/visits", async (req, res, next) => {
   try {
     const storeId = String(req.query.storeId ?? "");
-    if (!storeId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "storeId обязателен" } });
-    const visits = await listVisits(storeId, req.query.limit ? Number(req.query.limit) : 20);
+    const gameId = String(req.query.gameId ?? "");
+    if (!storeId || !gameId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "gameId и storeId обязательны" } });
+    const visits = await listVisits(storeId, gameId, req.query.limit ? Number(req.query.limit) : 20);
     res.json({ visits });
   } catch (e) { next(e); }
 });
@@ -15,8 +16,9 @@ customersRouter.get("/visits", async (req, res, next) => {
 customersRouter.post("/next", async (req, res, next) => {
   try {
     const storeId = String(req.body?.storeId ?? "");
-    if (!storeId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "storeId обязателен" } });
-    const visit = await getNextCustomerVisit(storeId);
+    const gameId = String(req.body?.gameId ?? "");
+    if (!storeId || !gameId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "gameId и storeId обязательны" } });
+    const visit = await getNextCustomerVisit(storeId, gameId);
     res.json({ visit });
   } catch (e) { next(e); }
 });

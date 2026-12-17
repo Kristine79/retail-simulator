@@ -20,8 +20,9 @@ const checkSchema = z.object({
 automationRouter.get("/rules", async (req, res, next) => {
   try {
     const storeId = String(req.query.storeId ?? "");
-    if (!storeId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "storeId обязателен" } });
-    const rules = await listAutomationRules(storeId);
+    const gameId = String(req.query.gameId ?? "");
+    if (!storeId || !gameId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "gameId и storeId обязательны" } });
+    const rules = await listAutomationRules(storeId, gameId);
     res.json({ rules });
   } catch (e) { next(e); }
 });
@@ -36,17 +37,20 @@ automationRouter.put("/rules", async (req, res, next) => {
 
 automationRouter.patch("/rules/:ruleId/enabled", async (req, res, next) => {
   try {
-    const input = parseBody(setAutomationRuleEnabledSchema, req.body);
-    const rule = await setAutomationRuleEnabled(String(req.params.ruleId), input.isEnabled);
+    const input = parseBody(setAutomationRuleEnabledSchema.extend({
+      gameId: z.string().min(1),
+      storeId: z.string().min(1),
+    }), req.body);
+    const rule = await setAutomationRuleEnabled(String(req.params.ruleId), input.isEnabled, input.gameId, input.storeId);
     res.json({ rule });
   } catch (e) { next(e); }
 });
 
 automationRouter.get("/logs", async (req, res, next) => {
   try {
-    const parsed = listLogsQuerySchema.safeParse(req.query);
+    const parsed = listLogsQuerySchema.extend({ gameId: z.string().min(1) }).safeParse(req.query);
     if (!parsed.success) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Неверные параметры запроса", details: parsed.error.flatten() } });
-    const logs = await listAutomationLogs(parsed.data.storeId, parsed.data.limit);
+    const logs = await listAutomationLogs(parsed.data.storeId, parsed.data.gameId, parsed.data.limit);
     res.json({ logs });
   } catch (e) { next(e); }
 });

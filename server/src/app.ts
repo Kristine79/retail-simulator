@@ -48,8 +48,9 @@ app.use("/api/progression", progressionRouter);
 app.get("/api/inventory", async (req, res, next) => {
   try {
     const storeId = String(req.query.storeId ?? "");
-    if (!storeId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "storeId обязателен" } });
-    const inventory = await listInventory(storeId);
+    const gameId = String(req.query.gameId ?? "");
+    if (!storeId || !gameId) return res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "gameId и storeId обязательны" } });
+    const inventory = await listInventory(storeId, gameId);
     res.json({ inventory });
   } catch (e) { next(e); }
 });

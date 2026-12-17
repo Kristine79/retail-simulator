@@ -5,11 +5,36 @@ import { parseMoneyToKopecks } from "../utils/money.js";
 import { isIdempotencyConflict } from "../utils/prisma-errors.js";
 
 export interface CreateWithdrawalInput {
-  gameId?: string;
+  gameId: string;
   storeId?: string;
   amount: string | number | bigint;
   description?: string;
   idempotencyKey?: string;
+}
+
+type ExistingWithdrawalOperation = {
+  gameId: string;
+  storeId: string | null;
+  type: OperationType;
+  amount: bigint;
+  description: string;
+};
+
+function assertWithdrawalIdempotencyMatch(
+  existing: ExistingWithdrawalOperation,
+  input: CreateWithdrawalInput,
+  amount: bigint,
+  description: string,
+) {
+  if (
+    existing.gameId !== input.gameId ||
+    (existing.storeId ?? null) !== (input.storeId ?? null) ||
+    existing.type !== OperationType.OWNER_WITHDRAWAL ||
+    existing.amount !== amount ||
+    existing.description !== description
+  ) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+  }
 }
 
 export async function createWithdrawal(input: CreateWithdrawalInput) {
@@ -21,13 +46,17 @@ export async function createWithdrawal(input: CreateWithdrawalInput) {
   if (input.storeId !== undefined && (typeof input.storeId !== "string" || !input.storeId.trim())) {
     throw new AppError(400, "VALIDATION_ERROR", "storeId не может быть пустым");
   }
-  if (input.gameId !== undefined && (typeof input.gameId !== "string" || !input.gameId.trim())) {
-    throw new AppError(400, "VALIDATION_ERROR", "gameId не может быть пустым");
+  if (!input.gameId || typeof input.gameId !== "string") {
+    throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
   }
+  const description = input.description?.trim() || "Изъятие денег владельцем";
 
   if (input.idempotencyKey) {
     const existing = await prisma.operation.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { ownerWithdrawal: true } });
-    if (existing) return { operation: existing, withdrawal: existing.ownerWithdrawal, idempotent: true };
+    if (existing) {
+      assertWithdrawalIdempotencyMatch(existing, input, amount, description);
+      return { operation: existing, withdrawal: existing.ownerWithdrawal, idempotent: true };
+    }
   }
 
   try {
@@ -35,18 +64,10 @@ export async function createWithdrawal(input: CreateWithdrawalInput) {
       let store: { id: string; gameId: string } | null = null;
       if (input.storeId) {
         store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, gameId: true } });
-        if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
+        if (!store || store.gameId !== input.gameId) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
       }
 
-      const gameId = store?.gameId ?? input.gameId;
-      if (!gameId) {
-        throw new AppError(400, "VALIDATION_ERROR", "Нужно указать storeId или gameId");
-      }
-      if (store && input.gameId && input.gameId !== store.gameId) {
-        throw new AppError(400, "VALIDATION_ERROR", "gameId не совпадает с магазином");
-      }
-
-      const game = await tx.game.findUnique({ where: { id: gameId } });
+      const game = await tx.game.findUnique({ where: { id: input.gameId } });
       if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
 
       if (game.balance < amount) {
@@ -57,7 +78,6 @@ export async function createWithdrawal(input: CreateWithdrawalInput) {
 
       const balanceBefore = game.balance;
       const balanceAfter = game.balance - amount;
-      const description = input.description?.trim() || "Изъятие денег владельцем";
 
       const operation = await tx.operation.create({
         data: {
@@ -80,7 +100,10 @@ export async function createWithdrawal(input: CreateWithdrawalInput) {
   } catch (err) {
     if (input.idempotencyKey && isIdempotencyConflict(err)) {
       const existing = await prisma.operation.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { ownerWithdrawal: true } });
-      if (existing) return { operation: existing, withdrawal: existing.ownerWithdrawal, idempotent: true };
+      if (existing) {
+        assertWithdrawalIdempotencyMatch(existing, input, amount, description);
+        return { operation: existing, withdrawal: existing.ownerWithdrawal, idempotent: true };
+      }
     }
     throw err;
   }

@@ -7,6 +7,7 @@ import { INTERACTIVE_TX_OPTIONS } from "../utils/db-tx.js";
 import { runAutomationAfterSale } from "./automation.service.js";
 
 export interface CreateSaleInput {
+  gameId: string;
   storeId: string;
   productId: string;
   quantity: number; // requested quantity
@@ -20,6 +21,31 @@ async function findExistingSale(key: string) {
     where: { idempotencyKey: key },
     include: { sale: { include: { items: { include: { product: true } } } } },
   });
+}
+
+function assertSaleIdempotencyMatch(existing: NonNullable<Awaited<ReturnType<typeof findExistingSale>>>, input: CreateSaleInput) {
+  if (existing.gameId !== input.gameId || existing.storeId !== input.storeId) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой игры или магазина");
+  }
+  if (existing.type !== OperationType.SALE && existing.type !== OperationType.UNMET_DEMAND) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другого типа операции");
+  }
+  const meta = (existing.metadata ?? {}) as any;
+  const existingProductId = meta.productId ?? existing.sale?.items?.[0]?.productId;
+  if (existingProductId !== input.productId) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован с другим содержимым запроса");
+  }
+  if (meta.requestedQty === undefined || Number(meta.requestedQty) !== input.quantity) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован с другим содержимым запроса");
+  }
+  const existingVisitId = existing.sale?.customerVisitId ?? meta.customerVisitId ?? null;
+  if (existingVisitId !== (input.customerVisitId ?? null)) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован с другим содержимым запроса");
+  }
+  const existingAllowPartial = meta.allowPartial !== undefined ? Boolean(meta.allowPartial) : existing.type === OperationType.UNMET_DEMAND;
+  if (existingAllowPartial !== (input.allowPartial === true)) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован с другим содержимым запроса");
+  }
 }
 
 async function tryRunAutomationAfterSaleSafe(params: {
@@ -50,6 +76,7 @@ async function tryRunAutomationAfterSaleSafe(params: {
 }
 
 export async function createSale(input: CreateSaleInput) {
+  if (!input.gameId || typeof input.gameId !== "string") throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
   if (!input.storeId || typeof input.storeId !== "string") throw new AppError(400, "VALIDATION_ERROR", "storeId обязателен");
   if (!input.productId || typeof input.productId !== "string") throw new AppError(400, "VALIDATION_ERROR", "productId обязателен");
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
@@ -62,10 +89,12 @@ export async function createSale(input: CreateSaleInput) {
   if (input.idempotencyKey) {
     const existing = await findExistingSale(input.idempotencyKey);
     if (existing) {
+      assertSaleIdempotencyMatch(existing, input);
+      const meta = (existing.metadata ?? {}) as any;
       const automation = await tryRunAutomationAfterSaleSafe({
         gameId: existing.gameId,
         storeId: existing.storeId,
-        productId: input.productId,
+        productId: meta.productId ?? input.productId,
         triggerOperationId: existing.id,
         triggerType: existing.type,
       });
@@ -76,9 +105,16 @@ export async function createSale(input: CreateSaleInput) {
   try {
   const result = await prisma.$transaction(async (tx) => {
     const store = await tx.store.findUnique({ where: { id: input.storeId } });
-    if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
-    const game = await tx.game.findUnique({ where: { id: store.gameId } });
+    if (!store || store.gameId !== input.gameId) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
+    const game = await tx.game.findUnique({ where: { id: input.gameId } });
     if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
+
+    if (input.customerVisitId) {
+      const visit = await tx.customerVisit.findUnique({ where: { id: input.customerVisitId }, select: { id: true, storeId: true } });
+      if (!visit || visit.storeId !== store.id) {
+        throw new AppError(404, "VISIT_NOT_FOUND", "Визит покупателя не найден в этом магазине");
+      }
+    }
 
     const product = await tx.product.findUnique({ where: { id: input.productId } });
     if (!product || !product.isActive) throw new AppError(404, "PRODUCT_NOT_FOUND", "Товар не найден");
@@ -113,7 +149,7 @@ export async function createSale(input: CreateSaleInput) {
           gameDay: game.currentDay,
           description: `Упущенный спрос: ${product.name} x${input.quantity} (нет в наличии)`,
           idempotencyKey: input.idempotencyKey,
-          metadata: { productId: product.id, productName: product.name, requestedQty: input.quantity, servedQty: 0, unmetQty: input.quantity, reason: "out_of_stock" },
+          metadata: { productId: product.id, productName: product.name, requestedQty: input.quantity, servedQty: 0, unmetQty: input.quantity, allowPartial: true, reason: "out_of_stock", customerVisitId: input.customerVisitId ?? null },
         },
       });
 
@@ -163,6 +199,8 @@ export async function createSale(input: CreateSaleInput) {
           requestedQty: input.quantity,
           soldQty,
           unmetQty,
+          allowPartial,
+          customerVisitId: input.customerVisitId ?? null,
           unitPrice: unitPrice.toString(),
           unitCost: unitCost.toString(),
           revenue: totalAmount.toString(),
@@ -213,7 +251,7 @@ export async function createSale(input: CreateSaleInput) {
           balanceAfter: balanceAfter,
           gameDay: game.currentDay,
           description: `Упущенный спрос: ${product.name} x${unmetQty} (не хватило остатка)`,
-          metadata: { productId: product.id, productName: product.name, requestedQty: input.quantity, servedQty: soldQty, unmetQty, reason: "partial_stock", saleOperationId: operation.id },
+          metadata: { productId: product.id, productName: product.name, requestedQty: input.quantity, servedQty: soldQty, unmetQty, allowPartial: true, customerVisitId: input.customerVisitId ?? null, reason: "partial_stock", saleOperationId: operation.id },
         },
       });
       unmetOperationId = unmetOp.id;
@@ -269,10 +307,12 @@ export async function createSale(input: CreateSaleInput) {
     if (input.idempotencyKey && isIdempotencyConflict(err)) {
       const existing = await findExistingSale(input.idempotencyKey);
       if (existing) {
+        assertSaleIdempotencyMatch(existing, input);
+        const meta = (existing.metadata ?? {}) as any;
         const automation = await tryRunAutomationAfterSaleSafe({
           gameId: existing.gameId,
           storeId: existing.storeId,
-          productId: input.productId,
+          productId: meta.productId ?? input.productId,
           triggerOperationId: existing.id,
           triggerType: existing.type,
         });

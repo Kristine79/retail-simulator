@@ -12,6 +12,7 @@ export interface PurchaseItemInput {
 }
 
 export interface CreatePurchaseInput {
+  gameId: string;
   storeId: string;
   items: PurchaseItemInput[];
   supplier?: string;
@@ -20,6 +21,8 @@ export interface CreatePurchaseInput {
   source?: "MANUAL" | "AUTOMATION";
 }
 
+type PreparedPurchaseItem = { productId: string; quantity: number; unitCost: bigint; totalCost: bigint; name: string };
+
 async function findExistingByIdempotencyKey(key: string) {
   return prisma.operation.findUnique({
     where: { idempotencyKey: key },
@@ -27,7 +30,46 @@ async function findExistingByIdempotencyKey(key: string) {
   });
 }
 
+function normalizePurchasePayload(input: CreatePurchaseInput) {
+  return {
+    gameId: input.gameId,
+    storeId: input.storeId,
+    operationType: input.operationType ?? OperationType.PURCHASE,
+    supplier: input.supplier ?? ((input.operationType ?? OperationType.PURCHASE) === OperationType.AUTOMATION_PURCHASE ? "Автозаказ" : "Основной поставщик"),
+    items: input.items.map((i) => ({
+      productId: i.productId,
+      quantity: i.quantity,
+      unitCost: i.unitCost !== undefined ? parseMoneyToKopecks(i.unitCost).toString() : null,
+    })),
+  };
+}
+
+function assertIdempotencyMatch(existing: NonNullable<Awaited<ReturnType<typeof findExistingByIdempotencyKey>>>, input: CreatePurchaseInput, prepared?: PreparedPurchaseItem[]) {
+  if (existing.gameId !== input.gameId || existing.storeId !== input.storeId) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой игры или магазина");
+  }
+  const expectedType = input.operationType ?? OperationType.PURCHASE;
+  if (existing.type !== expectedType) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другого типа операции");
+  }
+  const meta = (existing.metadata ?? {}) as any;
+  const existingItems = Array.isArray(meta.items) ? meta.items : (existing.purchase?.items ?? []).map((i: any) => ({ productId: i.productId, quantity: i.quantity, unitCost: i.unitCost?.toString?.() ?? String(i.unitCost) }));
+  const requestedItems = prepared
+    ? prepared.map((i) => ({ productId: i.productId, quantity: i.quantity, unitCost: i.unitCost.toString() }))
+    : normalizePurchasePayload(input).items;
+  const same = existingItems.length === requestedItems.length && requestedItems.every((item, idx) => {
+    const ex = existingItems[idx];
+    const exUnit = ex?.unitCost?.toString?.() ?? (ex?.unitCost === undefined ? null : String(ex.unitCost));
+    const reqUnit = item.unitCost;
+    return ex?.productId === item.productId && Number(ex?.quantity) === item.quantity && (reqUnit === null || exUnit === reqUnit);
+  });
+  if (!same) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован с другим содержимым запроса");
+  }
+}
+
 export async function createPurchase(input: CreatePurchaseInput) {
+  if (!input.gameId || typeof input.gameId !== "string") throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
   if (!input.storeId || typeof input.storeId !== "string") throw new AppError(400, "VALIDATION_ERROR", "storeId обязателен");
   if (!Array.isArray(input.items) || input.items.length === 0) {
     throw new AppError(400, "VALIDATION_ERROR", "Нужно указать хотя бы один товар для закупки");
@@ -36,17 +78,23 @@ export async function createPurchase(input: CreatePurchaseInput) {
     throw new AppError(400, "VALIDATION_ERROR", "Idempotency-Key не может быть пустым");
   }
 
+  // Validate payload shape early (including money parsing) before idempotency reuse checks.
+  normalizePurchasePayload(input);
+
   if (input.idempotencyKey) {
     const existing = await findExistingByIdempotencyKey(input.idempotencyKey);
-    if (existing) return { operation: existing, purchase: existing.purchase, idempotent: true };
+    if (existing) {
+      assertIdempotencyMatch(existing, input);
+      return { operation: existing, purchase: existing.purchase, idempotent: true };
+    }
   }
 
   try {
     return await prisma.$transaction(async (tx) => {
       const store = await tx.store.findUnique({ where: { id: input.storeId } });
-      if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
+      if (!store || store.gameId !== input.gameId) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
 
-      const game = await tx.game.findUnique({ where: { id: store.gameId } });
+      const game = await tx.game.findUnique({ where: { id: input.gameId } });
       if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
 
       const prepared: Array<{ productId: string; quantity: number; unitCost: bigint; totalCost: bigint; name: string }> = [];
@@ -133,7 +181,10 @@ export async function createPurchase(input: CreatePurchaseInput) {
   } catch (err) {
     if (input.idempotencyKey && isIdempotencyConflict(err)) {
       const existing = await findExistingByIdempotencyKey(input.idempotencyKey);
-      if (existing) return { operation: existing, purchase: existing.purchase, idempotent: true };
+      if (existing) {
+        assertIdempotencyMatch(existing, input);
+        return { operation: existing, purchase: existing.purchase, idempotent: true };
+      }
     }
     throw err;
   }

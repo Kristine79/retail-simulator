@@ -11,7 +11,9 @@ export interface UpsertAutomationRuleInput {
   orderQuantity: number;
 }
 
-export async function listAutomationRules(storeId: string) {
+export async function listAutomationRules(storeId: string, gameId: string) {
+  const store = await prisma.store.findFirst({ where: { id: storeId, gameId } });
+  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
   return prisma.automationRule.findMany({
     where: { storeId },
     include: { product: true, logs: { orderBy: { createdAt: "desc" }, take: 5 } },
@@ -23,7 +25,8 @@ function isP2034(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034";
 }
 
-export async function upsertAutomationRule(input: UpsertAutomationRuleInput) {
+export async function upsertAutomationRule(input: UpsertAutomationRuleInput & { gameId: string }) {
+  if (!input.gameId || typeof input.gameId !== "string") throw new AppError(400, "VALIDATION_ERROR", "gameId обязателен");
   if (!input.storeId || typeof input.storeId !== "string") throw new AppError(400, "VALIDATION_ERROR", "storeId обязателен");
   if (!input.productId || typeof input.productId !== "string") throw new AppError(400, "VALIDATION_ERROR", "productId обязателен");
   if (typeof input.isEnabled !== "boolean") throw new AppError(400, "VALIDATION_ERROR", "isEnabled обязателен");
@@ -31,8 +34,8 @@ export async function upsertAutomationRule(input: UpsertAutomationRuleInput) {
   if (!Number.isInteger(input.orderQuantity) || input.orderQuantity <= 0) throw new AppError(400, "VALIDATION_ERROR", "orderQuantity должен быть целым числом > 0");
 
   const run = () => prisma.$transaction(async (tx) => {
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true } });
-    if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
+    const store = await tx.store.findFirst({ where: { id: input.storeId, gameId: input.gameId }, select: { id: true } });
+    if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
     const product = await tx.product.findUnique({ where: { id: input.productId }, select: { id: true, isActive: true } });
     if (!product || !product.isActive) throw new AppError(404, "PRODUCT_NOT_FOUND", "Товар не найден");
 
@@ -77,13 +80,15 @@ export async function upsertAutomationRule(input: UpsertAutomationRuleInput) {
   }
 }
 
-export async function setAutomationRuleEnabled(ruleId: string, isEnabled: boolean) {
-  const rule = await prisma.automationRule.findUnique({ where: { id: ruleId } });
-  if (!rule) throw new AppError(404, "AUTOMATION_RULE_NOT_FOUND", "Правило автозаказа не найдено");
+export async function setAutomationRuleEnabled(ruleId: string, isEnabled: boolean, gameId: string, storeId: string) {
+  const rule = await prisma.automationRule.findUnique({ where: { id: ruleId }, include: { store: true } });
+  if (!rule || rule.storeId !== storeId || rule.store.gameId !== gameId) throw new AppError(404, "AUTOMATION_RULE_NOT_FOUND", "Правило автозаказа не найдено");
   return prisma.automationRule.update({ where: { id: ruleId }, data: { isEnabled }, include: { product: true } });
 }
 
-export async function listAutomationLogs(storeId: string, limit = 20) {
+export async function listAutomationLogs(storeId: string, gameId: string, limit = 20) {
+  const store = await prisma.store.findFirst({ where: { id: storeId, gameId } });
+  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
   return prisma.automationLog.findMany({
     where: { rule: { storeId } },
     include: { rule: { include: { product: true } }, operation: true },
@@ -196,6 +201,7 @@ export async function runAutomationAfterSale(params: {
 
   try {
     const purchaseResult = await createPurchase({
+      gameId,
       storeId,
       items: [{ productId, quantity: rule.orderQuantity }],
       supplier: "Автозаказ",

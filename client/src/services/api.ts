@@ -32,21 +32,21 @@ export const api = {
   updateProductPrice: (id: string, sellingPrice: string) =>
     request<{ product: Product }>(`/api/products/${id}`, { method: "PATCH", body: JSON.stringify({ sellingPrice }) }),
 
-  getInventory: (storeId: string) => request<{ inventory: InventoryItem[] }>(`/api/inventory?storeId=${encodeURIComponent(storeId)}`),
+  getInventory: (storeId: string, gameId: string) => request<{ inventory: InventoryItem[] }>(`/api/inventory?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}`),
 
-  nextCustomer: (storeId: string) => request<{ visit: CustomerVisit }>("/api/customers/next", { method: "POST", body: JSON.stringify({ storeId }) }),
-  getVisits: (storeId: string) => request<{ visits: CustomerVisit[] }>(`/api/customers/visits?storeId=${encodeURIComponent(storeId)}&limit=10`),
+  nextCustomer: (storeId: string, gameId: string) => request<{ visit: CustomerVisit }>("/api/customers/next", { method: "POST", body: JSON.stringify({ storeId, gameId }) }),
+  getVisits: (storeId: string, gameId: string) => request<{ visits: CustomerVisit[] }>(`/api/customers/visits?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}&limit=10`),
 
-  purchase: (body: { storeId: string; items: { productId: string; quantity: number; unitCost?: string }[]; supplier?: string }, idempotencyKey?: string) =>
+  purchase: (body: { gameId: string; storeId: string; items: { productId: string; quantity: number; unitCost?: string }[]; supplier?: string }, idempotencyKey?: string) =>
     request<any>("/api/purchases", { method: "POST", body: JSON.stringify(body), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {} }),
 
-  sell: (body: { storeId: string; productId: string; quantity: number; allowPartial: boolean; customerVisitId?: string }, idempotencyKey?: string) =>
+  sell: (body: { gameId: string; storeId: string; productId: string; quantity: number; allowPartial: boolean; customerVisitId?: string }, idempotencyKey?: string) =>
     request<any>("/api/sales", { method: "POST", body: JSON.stringify(body), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {} }),
 
-  addExpense: (body: { storeId: string; category: string; amount: string; description?: string }, idempotencyKey?: string) =>
+  addExpense: (body: { gameId: string; storeId: string; category: string; amount: string; description?: string }, idempotencyKey?: string) =>
     request<any>("/api/expenses", { method: "POST", body: JSON.stringify(body), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {} }),
 
-  withdraw: (body: { storeId: string; amount: string; description?: string }, idempotencyKey?: string) =>
+  withdraw: (body: { gameId: string; storeId: string; amount: string; description?: string }, idempotencyKey?: string) =>
     request<any>("/api/withdrawals", { method: "POST", body: JSON.stringify(body), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {} }),
 
   getOperations: (params: Record<string, string | number | undefined>) => {
@@ -68,17 +68,17 @@ export const api = {
       headers: { "Idempotency-Key": idempotencyKey },
     }),
 
-  getAutomationRules: (storeId: string) =>
-    request<{ rules: AutomationRule[] }>(`/api/automation/rules?storeId=${encodeURIComponent(storeId)}`),
-  upsertAutomationRule: (body: { storeId: string; productId: string; isEnabled: boolean; minimumStock: number; orderQuantity: number }) =>
+  getAutomationRules: (storeId: string, gameId: string) =>
+    request<{ rules: AutomationRule[] }>(`/api/automation/rules?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}`),
+  upsertAutomationRule: (body: { gameId: string; storeId: string; productId: string; isEnabled: boolean; minimumStock: number; orderQuantity: number }) =>
     request<{ rule: AutomationRule }>("/api/automation/rules", { method: "PUT", body: JSON.stringify(body) }),
-  setAutomationRuleEnabled: (ruleId: string, isEnabled: boolean) =>
-    request<{ rule: AutomationRule }>(`/api/automation/rules/${encodeURIComponent(ruleId)}/enabled`, { method: "PATCH", body: JSON.stringify({ isEnabled }) }),
-  getAutomationLogs: (storeId: string, limit = 20) =>
-    request<{ logs: AutomationLog[] }>(`/api/automation/logs?storeId=${encodeURIComponent(storeId)}&limit=${limit}`),
+  setAutomationRuleEnabled: (ruleId: string, isEnabled: boolean, gameId: string, storeId: string) =>
+    request<{ rule: AutomationRule }>(`/api/automation/rules/${encodeURIComponent(ruleId)}/enabled`, { method: "PATCH", body: JSON.stringify({ isEnabled, gameId, storeId }) }),
+  getAutomationLogs: (storeId: string, gameId: string, limit = 20) =>
+    request<{ logs: AutomationLog[] }>(`/api/automation/logs?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}&limit=${limit}`),
 
-  getDemandCoefficients: (storeId: string) =>
-    request<{ storeId: string; gameId: string; coefficients: any[]; logs: any[] }>(`/api/adaptation?storeId=${encodeURIComponent(storeId)}`),
+  getDemandCoefficients: (storeId: string, gameId: string) =>
+    request<{ storeId: string; gameId: string; coefficients: any[]; logs: any[] }>(`/api/adaptation?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}`),
   analyzeDemand: (body: { gameId: string; storeId: string }) =>
     request<{ result: any }>("/api/adaptation/analyze", { method: "POST", body: JSON.stringify(body) }),
   resetDemand: (body: { gameId: string; storeId: string }) =>

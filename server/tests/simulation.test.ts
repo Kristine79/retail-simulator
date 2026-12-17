@@ -238,7 +238,7 @@ describe("P1.1b simulation", () => {
     await prisma.customerVisit.create({
       data: { id: visitId, storeId: s.id, customerId: firstCustomer.id, productId: firstProduct.id, requestedQty: firstQty, status: VisitStatus.WAITING, note: "partial" },
     });
-    await createSale({ storeId: s.id, productId: firstProduct.id, quantity: firstQty, customerVisitId: visitId, allowPartial: true, idempotencyKey: stepKey });
+    await createSale({ gameId: g.id, storeId: s.id, productId: firstProduct.id, quantity: firstQty, customerVisitId: visitId, allowPartial: true, idempotencyKey: stepKey });
 
 
     // Resume same run

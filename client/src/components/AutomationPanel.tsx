@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import type { AutomationLog, AutomationRule, InventoryItem } from "../types/game";
 import { formatDate } from "../utils/format";
 
@@ -23,13 +23,16 @@ export function AutomationPanel({
   automationLogs,
   onSave,
 }: AutomationPanelProps) {
+  const [showTip, setShowTip] = useState(false);
   return (
     <div className="panel-stack">
       <div>
-        <div className="panel-title">Автозаказ</div>
-        <p className="panel-desc">
-          При низком остатке магазин сам пополнит запас через обычную закупку. Результат появится в журнале.
-        </p>
+        <div className="panel-title-row">
+          <div className="panel-title">Автозаказ</div>
+          <button type="button" className="info-dot" aria-label="Подсказка: автозаказ" onClick={() => setShowTip(v=>!v)}>i</button>
+        </div>
+        {showTip && <div className="tip-inline">Минимальный остаток — порог срабатывания правила. Количество заказа — сколько товара система попробует закупить, если хватает денег.</div>}
+        <p className="panel-desc">Когда остаток товара падает до порога, система может автоматически создать закупку. События видно в журнале.</p>
       </div>
 
       <div className="space-y-2.5">

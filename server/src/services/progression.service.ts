@@ -5,25 +5,23 @@ import { isIdempotencyConflict } from "../utils/prisma-errors.js";
 import { INTERACTIVE_TX_OPTIONS } from "../utils/db-tx.js";
 
 const KIOSK_TO_STORE = {
-  minDay: 5,
-  minBalanceKopecks: 7_000_000n, // 70 000 ₽
-  minRevenueKopecks: 1_500_000n, // 15 000 ₽
-  minSalesCount: 30,
+  minDay: 1,
+  minRevenueKopecks: 50_000n, // 500 ₽
+  minSalesCount: 2,
 };
 
 const STORE_TO_CHAIN = {
-  minDay: 10,
-  minBalanceKopecks: 12_000_000n, // 120 000 ₽
-  minRevenueKopecks: 5_000_000n, // 50 000 ₽
+  minDay: 2,
+  minRevenueKopecks: 200_000n, // 2 000 ₽
 };
 
-const BRANCH_OPEN_COST = 3_000_000n; // 30 000 ₽
+const BRANCH_OPEN_COST = 200_000n; // 2 000 ₽
 const MAX_STORES_TOTAL = 3;
 
 const STORE_EXTRA_PRODUCTS = [
-  { name: "Йогурт питьевой", category: "Молочка", description: "Питьевой йогурт", purchasePrice: 4500n, sellingPrice: 7500n },
-  { name: "Печенье", category: "Сладости", description: "Песочное печенье", purchasePrice: 3000n, sellingPrice: 5500n },
-  { name: "Сок 1л", category: "Напитки", description: "Фруктовый сок", purchasePrice: 6500n, sellingPrice: 11000n },
+  { name: "Йогурт питьевой", category: "Молочка", description: "Питьевой йогурт", purchasePrice: 4500n, sellingPrice: 17000n },
+  { name: "Печенье", category: "Сладости", description: "Песочное печенье", purchasePrice: 3000n, sellingPrice: 13000n },
+  { name: "Сок 1л", category: "Напитки", description: "Фруктовый сок", purchasePrice: 6500n, sellingPrice: 22000n },
 ];
 
 function stageLabel(stage: GameStage) {
@@ -78,7 +76,6 @@ export async function getProgressionStatus(gameId: string) {
   if (game.currentStage === "KIOSK") {
     const conditions = [
       { key: "days", label: `Игровых дней: ${day} / ${KIOSK_TO_STORE.minDay}`, met: day >= KIOSK_TO_STORE.minDay, current: String(day), target: String(KIOSK_TO_STORE.minDay) },
-      { key: "balance", label: `Баланс: ${(Number(balance) / 100).toFixed(2)} ₽ / ${(Number(KIOSK_TO_STORE.minBalanceKopecks) / 100).toFixed(2)} ₽`, met: balance >= KIOSK_TO_STORE.minBalanceKopecks, current: balance.toString(), target: KIOSK_TO_STORE.minBalanceKopecks.toString() },
       { key: "sales", label: `Выручка ${(Number(revenue) / 100).toFixed(2)} ₽ / ${(Number(KIOSK_TO_STORE.minRevenueKopecks) / 100).toFixed(2)} ₽ ИЛИ продаж ${salesCount} / ${KIOSK_TO_STORE.minSalesCount}`, met: revenue >= KIOSK_TO_STORE.minRevenueKopecks || salesCount >= KIOSK_TO_STORE.minSalesCount, current: revenue.toString(), target: KIOSK_TO_STORE.minRevenueKopecks.toString(), salesCount, minSalesCount: KIOSK_TO_STORE.minSalesCount },
     ];
     return {
@@ -103,7 +100,6 @@ export async function getProgressionStatus(gameId: string) {
   if (game.currentStage === "STORE") {
     const conditions = [
       { key: "days", label: `Игровых дней: ${day} / ${STORE_TO_CHAIN.minDay}`, met: day >= STORE_TO_CHAIN.minDay, current: String(day), target: String(STORE_TO_CHAIN.minDay) },
-      { key: "balance", label: `Баланс: ${(Number(balance) / 100).toFixed(2)} ₽ / ${(Number(STORE_TO_CHAIN.minBalanceKopecks) / 100).toFixed(2)} ₽`, met: balance >= STORE_TO_CHAIN.minBalanceKopecks, current: balance.toString(), target: STORE_TO_CHAIN.minBalanceKopecks.toString() },
       { key: "revenue", label: `Выручка: ${(Number(revenue) / 100).toFixed(2)} ₽ / ${(Number(STORE_TO_CHAIN.minRevenueKopecks) / 100).toFixed(2)} ₽`, met: revenue >= STORE_TO_CHAIN.minRevenueKopecks, current: revenue.toString(), target: STORE_TO_CHAIN.minRevenueKopecks.toString() },
     ];
     return {
@@ -139,29 +135,22 @@ export async function getProgressionStatus(gameId: string) {
   };
 }
 
-async function ensureStoreExtraProducts(storeId: string) {
-  const store = await prisma.store.findUnique({ where: { id: storeId } });
+async function ensureStoreExtraProducts(storeId: string, db: Prisma.TransactionClient | typeof prisma = prisma) {
+  const store = await db.store.findUnique({ where: { id: storeId } });
   if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
 
   for (const p of STORE_EXTRA_PRODUCTS) {
-    let product = await prisma.product.findFirst({ where: { name: p.name } });
+    let product = await db.product.findFirst({ where: { name: p.name } });
     if (!product) {
-      product = await prisma.product.create({ data: { name: p.name, category: p.category, description: p.description, purchasePrice: p.purchasePrice, sellingPrice: p.sellingPrice, isActive: true } });
-    } else {
-      product = await prisma.product.update({ where: { id: product.id }, data: { category: p.category, description: p.description, purchasePrice: p.purchasePrice, sellingPrice: p.sellingPrice, isActive: true } });
+      product = await db.product.create({ data: { name: p.name, category: p.category, description: p.description, purchasePrice: p.purchasePrice, sellingPrice: p.sellingPrice, isActive: true } });
     }
+    // Existing catalog records are reused as-is: do not overwrite global price/catalog fields from one game's upgrade.
 
-    const existingInv = await prisma.inventory.findUnique({ where: { storeId_productId: { storeId, productId: product.id } } });
-    if (!existingInv) {
-      await prisma.inventory.create({
-        data: {
-          storeId,
-          productId: product.id,
-          quantity: 0, // no free stock
-          averageCost: 0n,
-        },
-      });
-    }
+    await db.inventory.upsert({
+      where: { storeId_productId: { storeId, productId: product.id } },
+      create: { storeId, productId: product.id, quantity: 0, averageCost: 0n },
+      update: {},
+    });
   }
 }
 
@@ -174,20 +163,26 @@ export async function upgradeStage(gameId: string) {
     const primaryStore = game.stores[0];
     if (!primaryStore) throw new AppError(400, "STORE_NOT_FOUND", "У игры нет магазина");
 
-    const status = await getProgressionStatus(gameId); // reads committed state; ok for button click
-    if (!status.canUpgrade || !status.nextStage) {
+    const [salesAgg, salesCount] = await Promise.all([
+      tx.sale.aggregate({ where: { store: { gameId } }, _sum: { totalAmount: true } }),
+      tx.operation.count({ where: { gameId, type: OperationType.SALE } }),
+    ]);
+    const revenue = salesAgg._sum.totalAmount ?? 0n;
+    const day = game.currentDay;
+
+    let to: GameStage | null = null;
+    if (game.currentStage === GameStage.KIOSK) {
+      const can = day >= KIOSK_TO_STORE.minDay && (revenue >= KIOSK_TO_STORE.minRevenueKopecks || salesCount >= KIOSK_TO_STORE.minSalesCount);
+      if (can) to = GameStage.STORE;
+    } else if (game.currentStage === GameStage.STORE) {
+      const can = day >= STORE_TO_CHAIN.minDay && revenue >= STORE_TO_CHAIN.minRevenueKopecks;
+      if (can) to = GameStage.CHAIN;
+    }
+    if (!to) {
       throw new AppError(400, "UPGRADE_CONDITIONS_NOT_MET", "Условия перехода не выполнены");
     }
 
     const from = game.currentStage;
-    const to = status.nextStage as GameStage;
-
-    // Re-check inside tx for safety
-    const fresh = await tx.game.findUnique({ where: { id: gameId } });
-    if (!fresh || fresh.currentStage !== from) {
-      throw new AppError(409, "STAGE_CHANGED", "Стадия игры уже изменилась, обновите экран");
-    }
-
     const updatedGame = await tx.game.update({
       where: { id: gameId },
       data: { currentStage: to },
@@ -230,30 +225,45 @@ export async function upgradeStage(gameId: string) {
       },
     });
 
+    if (to === "STORE") {
+      await ensureStoreExtraProducts(primaryStore.id, tx);
+    }
+
     return { from, to, gameId };
   }, { ...INTERACTIVE_TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).then(async (result) => {
-    // Post-tx: add extra products for STORE (idempotent, no money). Uses prisma client.
-    if (result.to === "STORE") {
-      const game = await prisma.game.findUnique({ where: { id: result.gameId }, include: { stores: { orderBy: { createdAt: "asc" } } } });
-      const primaryStore = game?.stores[0];
-      if (primaryStore) await ensureStoreExtraProducts(primaryStore.id);
-    }
     const status = await getProgressionStatus(result.gameId);
     return { ...result, status };
   });
 }
 
-async function getBranchOpenResultByIdempotencyKey(key: string) {
-  const existing = await prisma.operation.findUnique({
+async function findOperationByIdempotencyKey(key: string) {
+  return prisma.operation.findUnique({
     where: { idempotencyKey: key },
     include: { expense: true, store: true },
   });
-  if (!existing) return null;
+}
+
+type ExistingKeyOperation = NonNullable<Awaited<ReturnType<typeof findOperationByIdempotencyKey>>>;
+
+async function getBranchOpenResultByIdempotencyKey(existing: ExistingKeyOperation) {
   const meta = (existing.metadata ?? {}) as any;
-  if (meta?.kind !== "BRANCH_OPEN") return null;
+  if (meta?.kind !== "BRANCH_OPEN" || existing.type !== OperationType.OPERATING_EXPENSE) return null;
   const branchStoreId = meta.branchStoreId as string | undefined;
   const store = branchStoreId ? await prisma.store.findUnique({ where: { id: branchStoreId } }) : existing.store;
   return { operation: existing, expense: existing.expense, store, idempotent: true as const };
+}
+
+async function resolveOpenBranchRepeat(key: string, gameId: string) {
+  const existing = await findOperationByIdempotencyKey(key);
+  if (!existing) return null;
+  const result = await getBranchOpenResultByIdempotencyKey(existing);
+  if (!result) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+  }
+  if (existing.gameId !== gameId) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой игры");
+  }
+  return result;
 }
 
 export async function openBranch(input: { gameId: string; idempotencyKey: string; name?: string }) {
@@ -263,7 +273,7 @@ export async function openBranch(input: { gameId: string; idempotencyKey: string
     throw new AppError(400, "VALIDATION_ERROR", "Idempotency-Key обязателен");
   }
 
-  const existing = await getBranchOpenResultByIdempotencyKey(idempotencyKey);
+  const existing = await resolveOpenBranchRepeat(idempotencyKey, gameId);
   if (existing) {
     const status = await getProgressionStatus(gameId);
     return { ...existing, status };
@@ -373,10 +383,13 @@ export async function openBranch(input: { gameId: string; idempotencyKey: string
     return { ...result, status };
   } catch (err) {
     if (isIdempotencyConflict(err)) {
-      const existing = await getBranchOpenResultByIdempotencyKey(idempotencyKey);
+      const existing = await resolveOpenBranchRepeat(idempotencyKey, gameId);
       if (existing) {
         const status = await getProgressionStatus(gameId);
         return { ...existing, status };
+      }
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+        throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
       }
     }
     throw err;

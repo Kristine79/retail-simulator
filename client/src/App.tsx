@@ -35,6 +35,8 @@ export function App() {
   const [dockTab, setDockTab] = useState<DockTab>("assortment");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [activeTip, setActiveTip] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [sceneFlash, setSceneFlash] = useState<SceneFlash | null>(null);
 
@@ -84,13 +86,13 @@ export function App() {
     if (!storeId) return;
     setSelectedStoreId(storeId);
     const [invRes, fin, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes, progressionRes, recentOpsRes] = await Promise.all([
-      api.getInventory(storeId),
+      api.getInventory(storeId, g.id),
       api.getFinance(g.id, storeId),
       api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: 12, type: nextType || undefined, q: nextQuery || undefined }),
-      api.getVisits(storeId),
-      api.getAutomationRules(storeId).catch(() => ({ rules: [] as AutomationRule[] })),
-      api.getAutomationLogs(storeId, 10).catch(() => ({ logs: [] as AutomationLog[] })),
-      api.getDemandCoefficients(storeId).catch(() => ({ coefficients: [], logs: [] as any[] })),
+      api.getVisits(storeId, g.id),
+      api.getAutomationRules(storeId, g.id).catch(() => ({ rules: [] as AutomationRule[] })),
+      api.getAutomationLogs(storeId, g.id, 10).catch(() => ({ logs: [] as AutomationLog[] })),
+      api.getDemandCoefficients(storeId, g.id).catch(() => ({ coefficients: [], logs: [] as any[] })),
       api.getProgression(g.id).catch(() => ({ status: null })),
       api.getOperations({ gameId: g.id, storeId, page: 1, limit: 8 }).catch(() => ({ items: [] as Operation[] })),
     ]);
@@ -166,16 +168,16 @@ export function App() {
   });
 
   const handleNextCustomer = () => act(async () => {
-    if (!store) return;
-    const res = await api.nextCustomer(store.id);
+    if (!store || !game) return;
+    const res = await api.nextCustomer(store.id, game.id);
     setVisit(res.visit);
     await loadAll();
     notify("ok", `Покупатель подошёл: ${res.visit.customer.name} хочет ${res.visit.product.name} x${res.visit.requestedQty}`);
   });
 
   const handleServe = () => act(async () => {
-    if (!store || !visit) return;
-    const res = await api.sell({ storeId: store.id, productId: visit.productId, quantity: visit.requestedQty, allowPartial: true, customerVisitId: visit.id });
+    if (!store || !visit || !game) return;
+    const res = await api.sell({ gameId: game.id, storeId: store.id, productId: visit.productId, quantity: visit.requestedQty, allowPartial: true, customerVisitId: visit.id });
     await loadAll();
     if (res.sale && res.unmetDemand) {
       flashScene("info", `Частично: продано ${res.unmetDemand.servedQty} шт., не хватило ${res.unmetDemand.unmetQty}`);
@@ -191,10 +193,10 @@ export function App() {
   });
 
   const handlePurchase = (productId: string) => act(async () => {
-    if (!store) return;
+    if (!store || !game) return;
     const qty = Math.max(1, Math.floor(Number(buyQty[productId] ?? 5)) || 1);
     const itemName = inventory.find((i) => i.productId === productId)?.product.name ?? "Товар";
-    const res = await api.purchase({ storeId: store.id, items: [{ productId, quantity: qty }] });
+    const res = await api.purchase({ gameId: game.id, storeId: store.id, items: [{ productId, quantity: qty }] });
     await loadAll();
     flashScene("info", `Поставка: ${itemName} ×${qty} • списано ${formatMoney(res.operation.amount)}`);
     notify("ok", `Закупка проведена. Списано ${formatMoney(res.operation.amount)}`);
@@ -209,9 +211,9 @@ export function App() {
   });
 
   const handleExpense = () => act(async () => {
-    if (!store) return;
+    if (!store || !game) return;
     const amount = toKopecks(expenseAmount);
-    await api.addExpense({ storeId: store.id, category: expenseCategory, amount, description: expenseDesc || undefined });
+    await api.addExpense({ gameId: game.id, storeId: store.id, category: expenseCategory, amount, description: expenseDesc || undefined });
     setExpenseDesc("");
     await loadAll();
     notify("ok", "Операционный расход записан");
@@ -251,9 +253,10 @@ export function App() {
   });
 
   const handleSaveAutomation = (productId: string) => act(async () => {
-    if (!store) return;
+    if (!store || !game) return;
     const draft = autoDraft[productId] ?? { enabled: false, minimumStock: 2, orderQuantity: 5 };
     await api.upsertAutomationRule({
+      gameId: game.id,
       storeId: store.id,
       productId,
       isEnabled: draft.enabled,
@@ -265,9 +268,9 @@ export function App() {
   });
 
   const handleWithdraw = () => act(async () => {
-    if (!store) return;
+    if (!store || !game) return;
     const amount = toKopecks(withdrawAmount);
-    await api.withdraw({ storeId: store.id, amount, description: "Личное изъятие владельца" });
+    await api.withdraw({ gameId: game.id, storeId: store.id, amount, description: "Личное изъятие владельца" });
     await loadAll();
     notify("ok", "Личное изъятие выполнено");
   });
@@ -328,15 +331,15 @@ export function App() {
                 <div className="hud-stat__value">{game.currentDay}</div>
               </div>
               <div className="hud-stat hud-stat--balance">
-                <div className="hud-stat__label">Баланс</div>
+                <div className="hud-stat__label">Баланс <button type="button" className="info-dot info-dot--dark" aria-label="Подсказка: баланс" onClick={() => setActiveTip('balance')}>i</button></div>
                 <div className="hud-stat__value">{formatMoney(game.balance)}</div>
               </div>
               <div className="hud-stat">
-                <div className="hud-stat__label">Выручка</div>
+                <div className="hud-stat__label">Выручка <button type="button" className="info-dot info-dot--dark" aria-label="Подсказка: выручка" onClick={() => setActiveTip('revenue')}>i</button></div>
                 <div className="hud-stat__value">{formatMoney(finance?.metrics.revenue ?? "0")}</div>
               </div>
               <div className="hud-stat">
-                <div className="hud-stat__label">Чистая прибыль</div>
+                <div className="hud-stat__label">Чистая прибыль <button type="button" className="info-dot info-dot--dark" aria-label="Подсказка: прибыль" onClick={() => setActiveTip('profit')}>i</button></div>
                 <div className={`hud-stat__value ${BigInt(netProfit) < 0n ? "is-bad" : ""}`}>{formatMoney(netProfit)}</div>
               </div>
               <div className="hud-stat hud-stat--compact">
@@ -362,6 +365,9 @@ export function App() {
                   ))}
                 </select>
               </label>
+              <button type="button" onClick={() => setHelpOpen(true)} disabled={busy} className="hud-btn hud-btn--ghost" title="Как играть">
+                Как играть
+              </button>
               <button type="button" onClick={handleAdvanceDay} disabled={busy} className="hud-btn hud-btn--gold">
                 Следующий день
               </button>
@@ -702,6 +708,54 @@ export function App() {
           </main>
         )}
       </div>
+
+      {helpOpen && (
+        <div className="help-overlay" role="dialog" aria-modal="true" aria-label="Как играть" onClick={() => setHelpOpen(false)}>
+          <div className="help-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="help-modal__head">
+              <div>
+                <div className="help-modal__title">Как играть</div>
+                <div className="help-modal__sub">Коротко о главных правилах</div>
+              </div>
+              <button type="button" className="btn-mini btn-mini--dark" onClick={() => setHelpOpen(false)}>Закрыть</button>
+            </div>
+            <div className="help-list">
+              <div className="help-item"><div className="help-item__n">1</div><div><div className="help-item__t">Начало игры</div><div className="help-item__p">Вы начинаете с ларька: есть стартовый баланс и начальный ассортимент. Цель — развивать торговлю и расширять бизнес.</div></div></div>
+              <div className="help-item"><div className="help-item__n">2</div><div><div className="help-item__t">Закупки и продажи</div><div className="help-item__p">Закупка увеличивает остатки и уменьшает деньги. Продажа приносит выручку и уменьшает остатки.</div></div></div>
+              <div className="help-item"><div className="help-item__n">3</div><div><div className="help-item__t">Покупатели</div><div className="help-item__p">Обслуживайте покупателей, следите за спросом и наличием товаров. Если товара не хватает, часть спроса может быть потеряна.</div></div></div>
+              <div className="help-item"><div className="help-item__n">4</div><div><div className="help-item__t">Развитие</div><div className="help-item__p">Переход на следующий этап открывается, когда выполнены условия по игровым дням и продажам. Они показаны в разделе развития.</div></div></div>
+              <div className="help-item"><div className="help-item__n">5</div><div><div className="help-item__t">Автозаказ</div><div className="help-item__p">Правило автоматически заказывает товар при снижении остатка до порога, если компании хватает денег.</div></div></div>
+              <div className="help-item"><div className="help-item__n">6</div><div><div className="help-item__t">Адаптация спроса</div><div className="help-item__p">Анализирует продажи за завершённые игровые дни и корректирует коэффициенты будущего спроса. Прошлые операции не меняются.</div></div></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTip && (
+        <div className="tip-overlay" onClick={() => setActiveTip(null)}>
+          <div className="tip-card" onClick={(e) => e.stopPropagation()}>
+            <div className="tip-card__title">{({
+              balance: 'Баланс',
+              revenue: 'Выручка',
+              profit: 'Прибыль',
+              purchase: 'Закупка',
+              auto: 'Автозаказ',
+              adapt: 'Адаптация спроса',
+              progress: 'Прогрессия',
+            } as Record<string,string>)[activeTip] ?? 'Подсказка'}</div>
+            <div className="tip-card__text">{({
+              balance: 'Сколько денег сейчас находится в распоряжении компании.',
+              revenue: 'Сколько получено от продаж.',
+              profit: 'Разница между выручкой, себестоимостью проданных товаров и операционными расходами.',
+              purchase: 'Стоимость заказа уменьшает баланс, а остаток товара увеличивается.',
+              auto: 'Минимальный остаток — порог, при котором сработает правило. Количество заказа — сколько товара система попробует закупить, если хватает денег.',
+              adapt: 'Анализ использует завершённые игровые дни и влияет только на будущий спрос. Прошлые операции не меняются.',
+              progress: 'Здесь видно, какие условия уже выполнены и чего не хватает для перехода на следующий этап.',
+            } as Record<string,string>)[activeTip]}</div>
+            <button type="button" className="btn-mini btn-mini--dark mt-3" onClick={() => setActiveTip(null)}>Понятно</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

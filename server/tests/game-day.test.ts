@@ -1,5 +1,6 @@
 import "dotenv/config";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 import { PrismaClient, OperationType, GameStage, StoreType } from "@prisma/client";
 import { advanceDay, resetGame } from "../src/services/game.service.js";
 import { createPurchase } from "../src/services/purchase.service.js";
@@ -9,71 +10,92 @@ import { createWithdrawal } from "../src/services/withdrawal.service.js";
 import { listOperations } from "../src/services/operations.service.js";
 
 const prisma = new PrismaClient();
+const RUN_PREFIX = `test-day-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
 
 let gameId = "";
 let storeId = "";
 let productId = "";
 
 async function cleanup() {
-  if (!gameId) return;
-  const stores = await prisma.store.findMany({ where: { gameId }, select: { id: true } });
-  const storeIds = stores.map((s) => s.id);
-  await prisma.customerVisit.deleteMany({ where: { storeId: { in: storeIds } } });
-  await prisma.saleItem.deleteMany({ where: { sale: { storeId: { in: storeIds } } } });
-  await prisma.purchaseItem.deleteMany({ where: { purchase: { storeId: { in: storeIds } } } });
-  await prisma.ownerWithdrawal.deleteMany({ where: { gameId } });
-  await prisma.expense.deleteMany({ where: { operation: { gameId } } });
-  await prisma.sale.deleteMany({ where: { storeId: { in: storeIds } } });
-  await prisma.purchase.deleteMany({ where: { storeId: { in: storeIds } } });
-  await prisma.operation.deleteMany({ where: { gameId } });
-  await prisma.inventory.deleteMany({ where: { storeId: { in: storeIds } } });
-  await prisma.gameEvent.deleteMany({ where: { gameId } });
-  await prisma.customer.deleteMany({ where: { gameId } });
-  await prisma.store.deleteMany({ where: { gameId } });
-  await prisma.game.deleteMany({ where: { id: gameId } });
-  if (productId) await prisma.product.deleteMany({ where: { id: productId } });
+  if (gameId) {
+    const id = gameId;
+    const stores = await prisma.store.findMany({ where: { gameId: id }, select: { id: true } });
+    const storeIds = stores.map((s) => s.id);
+    await prisma.automationLog.deleteMany({ where: { rule: { store: { gameId: id } } } });
+    await prisma.automationRule.deleteMany({ where: { store: { gameId: id } } });
+    await prisma.adaptationLog.deleteMany({ where: { gameId: id } });
+    await prisma.adaptationParameter.deleteMany({ where: { gameId: id } });
+    if (storeIds.length) await prisma.customerVisit.deleteMany({ where: { storeId: { in: storeIds } } });
+    await prisma.saleItem.deleteMany({ where: { sale: { store: { gameId: id } } } });
+    await prisma.purchaseItem.deleteMany({ where: { purchase: { store: { gameId: id } } } });
+    await prisma.ownerWithdrawal.deleteMany({ where: { gameId: id } });
+    await prisma.expense.deleteMany({ where: { operation: { gameId: id } } });
+    await prisma.sale.deleteMany({ where: { store: { gameId: id } } });
+    await prisma.purchase.deleteMany({ where: { store: { gameId: id } } });
+    await prisma.operation.deleteMany({ where: { gameId: id } });
+    if (storeIds.length) await prisma.inventory.deleteMany({ where: { storeId: { in: storeIds } } });
+    await prisma.gameEvent.deleteMany({ where: { gameId: id } });
+    await prisma.customer.deleteMany({ where: { gameId: id } });
+    await prisma.store.deleteMany({ where: { gameId: id } });
+    await prisma.game.deleteMany({ where: { id } });
+  }
+  if (productId) {
+    await prisma.product.deleteMany({ where: { id: productId } });
+  }
+  gameId = "";
+  storeId = "";
+  productId = "";
 }
 
-beforeAll(async () => {
+beforeEach(async () => {
   const game = await prisma.game.create({
-    data: { name: "TEST_GAME_DAY", currentStage: GameStage.KIOSK, currentDay: 0, balance: 100000n, initialBalance: 100000n },
+    data: { name: `TEST_GAME_DAY_${RUN_PREFIX}`, currentStage: GameStage.KIOSK, currentDay: 0, balance: 100000n, initialBalance: 100000n },
   });
   gameId = game.id;
-  const store = await prisma.store.create({
-    data: { gameId, name: "Day Store", type: StoreType.KIOSK, stage: GameStage.KIOSK },
-  });
-  storeId = store.id;
-  await prisma.operation.create({
-    data: {
-      gameId,
-      storeId,
-      type: OperationType.OPENING_BALANCE,
-      amount: 100000n,
-      balanceBefore: 0n,
-      balanceAfter: 100000n,
-      gameDay: 0,
-      description: "test opening",
-    },
-  });
-  const product = await prisma.product.create({
-    data: { name: "TEST_DAY_PRODUCT", category: "TEST", purchasePrice: 1000n, sellingPrice: 1500n },
-  });
-  productId = product.id;
-  await prisma.inventory.create({ data: { storeId, productId, quantity: 10, averageCost: 1000n } });
+  try {
+    const store = await prisma.store.create({
+      data: { gameId, name: "Day Store", type: StoreType.KIOSK, stage: GameStage.KIOSK },
+    });
+    storeId = store.id;
+    await prisma.operation.create({
+      data: {
+        gameId,
+        storeId,
+        type: OperationType.OPENING_BALANCE,
+        amount: 100000n,
+        balanceBefore: 0n,
+        balanceAfter: 100000n,
+        gameDay: 0,
+        description: "test opening",
+      },
+    });
+    const product = await prisma.product.create({
+      data: { name: `TEST_DAY_PRODUCT_${RUN_PREFIX}`, category: "TEST", purchasePrice: 1000n, sellingPrice: 1500n },
+    });
+    productId = product.id;
+    await prisma.inventory.create({ data: { storeId, productId, quantity: 10, averageCost: 1000n } });
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
+});
+
+afterEach(async () => {
+  await cleanup();
 });
 
 afterAll(async () => {
-  await cleanup();
   await prisma.$disconnect();
 });
 
 describe("P1.1a game days", () => {
   it("advances day and is idempotent for same key", async () => {
-    const r1 = await advanceDay(gameId, "day-advance-1");
+    const key = `${RUN_PREFIX}-advance-1`;
+    const r1 = await advanceDay(gameId, key);
     expect(r1.day).toBe(1);
     expect(r1.idempotent).toBe(false);
 
-    const r2 = await advanceDay(gameId, "day-advance-1");
+    const r2 = await advanceDay(gameId, key);
     expect(r2.day).toBe(1);
     expect(r2.idempotent).toBe(true);
 
@@ -82,21 +104,22 @@ describe("P1.1a game days", () => {
   });
 
   it("assigns current gameDay to new operations", async () => {
-    // current day is 1 after previous test
-    const purchase = await createPurchase({ storeId, items: [{ productId, quantity: 2, unitCost: "1000" }] });
+    await advanceDay(gameId, `${RUN_PREFIX}-advance-day1`);
+    const purchase = await createPurchase({ gameId, storeId, items: [{ productId, quantity: 2, unitCost: "1000" }] });
     expect((purchase.operation as any).gameDay).toBe(1);
 
-    const sale = await createSale({ storeId, productId, quantity: 1, allowPartial: false });
+    const sale = await createSale({ gameId, storeId, productId, quantity: 1, allowPartial: false });
     expect((sale.operation as any).gameDay).toBe(1);
 
-    const expense = await createExpense({ storeId, category: "RENT", amount: "100", description: "rent" });
+    const expense = await createExpense({ gameId, storeId, category: "RENT", amount: "100", description: "rent" });
     expect((expense.operation as any).gameDay).toBe(1);
 
-    const withdrawal = await createWithdrawal({ storeId, amount: "100", description: "wd" });
+    const withdrawal = await createWithdrawal({ gameId, storeId, amount: "100", description: "wd" });
     expect((withdrawal.operation as any).gameDay).toBe(1);
   });
 
   it("lists operations by gameDay filter and keeps null-gameDay readable", async () => {
+    await advanceDay(gameId, `${RUN_PREFIX}-advance-list`);
     await prisma.operation.create({
       data: {
         gameId,
@@ -119,11 +142,12 @@ describe("P1.1a game days", () => {
   });
 
   it("resets currentDay to 0 on reset", async () => {
-    await advanceDay(gameId, "day-advance-2");
+    await advanceDay(gameId, `${RUN_PREFIX}-advance-reset-1`);
+    await advanceDay(gameId, `${RUN_PREFIX}-advance-reset-2`);
     const before = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
     expect(before.currentDay).toBe(2);
 
-    const game = await resetGame(gameId, "TEST_GAME_DAY");
+    const game = await resetGame(gameId, `TEST_GAME_DAY_${RUN_PREFIX}`);
     expect(game.currentDay).toBe(0);
 
     const ops = await prisma.operation.findMany({ where: { gameId } });

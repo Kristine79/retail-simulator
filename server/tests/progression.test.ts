@@ -2,7 +2,6 @@ import "dotenv/config";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OperationType, PrismaClient } from "@prisma/client";
 import { getProgressionStatus, upgradeStage } from "../src/services/progression.service.js";
-import { getFinanceSummary } from "../src/services/finance.service.js";
 import { resetGameData } from "../prisma/seed.js";
 
 const prisma = new PrismaClient();
@@ -33,11 +32,11 @@ async function cleanup() {
 }
 
 beforeAll(async () => {
-  const game = await prisma.game.create({ data: { name: `TEST_P12A_${RUN}`, currentStage: "KIOSK", currentDay: 0, balance: 5000000n, initialBalance: 5000000n } });
+  const game = await prisma.game.create({ data: { name: `TEST_P12A_${RUN}`, currentStage: "KIOSK", currentDay: 0, balance: 5_000_000n, initialBalance: 5_000_000n } });
   gameId = game.id;
   const store = await prisma.store.create({ data: { gameId, name: "Ларёк у метро", type: "KIOSK", stage: "KIOSK" } });
   storeId = store.id;
-  await prisma.operation.create({ data: { gameId, storeId, type: OperationType.OPENING_BALANCE, amount: 5000000n, balanceBefore: 0n, balanceAfter: 5000000n, gameDay: 0, description: "opening" } });
+  await prisma.operation.create({ data: { gameId, storeId, type: OperationType.OPENING_BALANCE, amount: 5_000_000n, balanceBefore: 0n, balanceAfter: 5_000_000n, gameDay: 0, description: "opening" } });
   const product = await prisma.product.create({ data: { name: `P12A_P_${RUN}`, category: "TEST", purchasePrice: 1000n, sellingPrice: 2000n } });
   await prisma.inventory.create({ data: { storeId, productId: product.id, quantity: 100, averageCost: 1000n } });
 });
@@ -51,6 +50,8 @@ describe("P1.2a progression", () => {
     expect(status.nextStage).toBe("STORE");
     expect(status.canUpgrade).toBe(false);
     expect(status.conditions.length).toBeGreaterThan(0);
+    // balance condition removed in variant A
+    expect(status.conditions.find((c: any) => c.key === "balance")).toBeUndefined();
   });
 
   it("rejects upgrade when conditions are not met", async () => {
@@ -58,19 +59,24 @@ describe("P1.2a progression", () => {
   });
 
   it("upgrades KIOSK -> STORE when conditions met, records event, expands assortment with zero stock, keeps balance", { timeout: 60000 }, async () => {
-    // satisfy conditions: day>=5, balance>=7000000, revenue>=1500000 or 30 sales
-    await prisma.game.update({ where: { id: gameId }, data: { currentDay: 5, balance: 7000000n } });
-    // create 30 SALE operations (completed sales count) and revenue >= 1500000
-    for (let i = 0; i < 30; i++) {
-      await prisma.operation.create({ data: { gameId, storeId, type: OperationType.SALE, amount: 60000n, balanceBefore: 7000000n, balanceAfter: 7000000n, gameDay: 1, description: `sale ${i}` } });
-      await prisma.sale.create({ data: { storeId, operationId: (await prisma.operation.findMany({ where: { gameId, type: OperationType.SALE, description: `sale ${i}` } })).at(-1)!.id, totalAmount: 60000n, totalCost: 30000n } });
+    // satisfy conditions: day>=1, revenue>=50000 kopecks OR >=2 sales (no balance condition)
+    await prisma.game.update({ where: { id: gameId }, data: { currentDay: 1 } });
+    for (let i = 0; i < 2; i++) {
+      const op = await prisma.operation.create({ data: { gameId, storeId, type: OperationType.SALE, amount: 30000n, balanceBefore: 5_000_000n, balanceAfter: 5_000_000n, gameDay: 1, description: `sale ${i}` } });
+      await prisma.sale.create({ data: { storeId, operationId: op.id, totalAmount: 30000n, totalCost: 15000n } });
     }
 
     const before = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
     const invBefore = await prisma.inventory.count({ where: { storeId } });
+    const catalogBefore = await prisma.product.findMany({ orderBy: { id: "asc" } });
     const res = await upgradeStage(gameId);
     expect(res.from).toBe("KIOSK");
     expect(res.to).toBe("STORE");
+    const catalogAfter = await prisma.product.findMany({ orderBy: { id: "asc" } });
+    const catalogAfterById = new Map(catalogAfter.map((p) => [p.id, p]));
+    for (const product of catalogBefore) {
+      expect(catalogAfterById.get(product.id)).toEqual(product);
+    }
 
     const after = await prisma.game.findUniqueOrThrow({ where: { id: gameId }, include: { stores: true } });
     expect(after.currentStage).toBe("STORE");
@@ -94,12 +100,11 @@ describe("P1.2a progression", () => {
   });
 
   it("upgrades STORE -> CHAIN when conditions met", { timeout: 60000 }, async () => {
-    // satisfy STORE->CHAIN: day>=10, balance>=12000000, revenue>=5000000
-    await prisma.game.update({ where: { id: gameId }, data: { currentDay: 10, balance: 12000000n } });
-    // add more sale revenue records to reach 5,000,000
-    for (let i = 0; i < 70; i++) {
-      const op = await prisma.operation.create({ data: { gameId, storeId, type: OperationType.SALE, amount: 80000n, balanceBefore: 12000000n, balanceAfter: 12000000n, gameDay: 6, description: `sale2 ${i}` } });
-      await prisma.sale.create({ data: { storeId, operationId: op.id, totalAmount: 80000n, totalCost: 40000n } });
+    // satisfy STORE->CHAIN: day>=2, revenue>=200000 (no balance condition)
+    await prisma.game.update({ where: { id: gameId }, data: { currentDay: 2 } });
+    for (let i = 0; i < 5; i++) {
+      const op = await prisma.operation.create({ data: { gameId, storeId, type: OperationType.SALE, amount: 50000n, balanceBefore: 5_000_000n, balanceAfter: 5_000_000n, gameDay: 2, description: `sale2 ${i}` } });
+      await prisma.sale.create({ data: { storeId, operationId: op.id, totalAmount: 50000n, totalCost: 20000n } });
     }
     const res = await upgradeStage(gameId);
     expect(res.from).toBe("STORE");

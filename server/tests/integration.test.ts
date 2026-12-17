@@ -77,7 +77,7 @@ describe("P0.2/P0.3 integration", () => {
     expect(before.quantity).toBe(10);
     expect(before.averageCost).toBe(1000n);
 
-    const res = await createPurchase({ storeId, items: [{ productId: productAId, quantity: 10, unitCost: "2000" }] });
+    const res = await createPurchase({ gameId, storeId, items: [{ productId: productAId, quantity: 10, unitCost: "2000" }] });
 
     const after = await prisma.inventory.findUniqueOrThrow({ where: { storeId_productId: { storeId, productId: productAId } } });
     expect(after.quantity).toBe(20);
@@ -91,7 +91,7 @@ describe("P0.2/P0.3 integration", () => {
   it("sale calculates COGS using WAC at sale moment", async () => {
     // WAC is 1500 after previous test, sell 4 at price 1500 => revenue 6000, cogs 6000
     const beforeGame = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
-    const res = await createSale({ storeId, productId: productAId, quantity: 4, allowPartial: false });
+    const res = await createSale({ gameId, storeId, productId: productAId, quantity: 4, allowPartial: false });
 
     expect(res.sale).toBeTruthy();
     expect(res.sale!.totalAmount).toBe(6000n); // 4*1500
@@ -106,7 +106,7 @@ describe("P0.2/P0.3 integration", () => {
   it("partial service sells available and records unmet demand", async () => {
     // productB stock is 3, request 5 => sell 3, unmet 2
     const beforeGame = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
-    const res = await createSale({ storeId, productId: productBId, quantity: 5, allowPartial: true });
+    const res = await createSale({ gameId, storeId, productId: productBId, quantity: 5, allowPartial: true });
 
     expect(res.sale).toBeTruthy();
     expect(res.sale!.items[0].quantity).toBe(3);
@@ -133,7 +133,7 @@ describe("P0.2/P0.3 integration", () => {
     const beforeGame = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
     const opsBefore = await prisma.operation.count({ where: { gameId } });
 
-    const res = await createSale({ storeId, productId: productBId, quantity: 2, allowPartial: true });
+    const res = await createSale({ gameId, storeId, productId: productBId, quantity: 2, allowPartial: true });
     expect(res.sale).toBeNull();
     expect(res.operation.type).toBe(OperationType.UNMET_DEMAND);
     expect((res as any).unmetDemand!.unmetQty).toBe(2);
@@ -152,11 +152,11 @@ describe("P0.2/P0.3 integration", () => {
   it("records operating expense and owner withdrawal separately", async () => {
     const before = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
 
-    const exp = await createExpense({ storeId, category: "RENT", amount: "3000", description: "test rent" });
+    const exp = await createExpense({ gameId, storeId, category: "RENT", amount: "3000", description: "test rent" });
     expect(exp.operation.type).toBe(OperationType.OPERATING_EXPENSE);
     expect(exp.expense!.category).toBe("RENT");
 
-    const wd = await createWithdrawal({ storeId, amount: "2000", description: "test withdrawal" });
+    const wd = await createWithdrawal({ gameId, storeId, amount: "2000", description: "test withdrawal" });
     expect(wd.operation.type).toBe(OperationType.OWNER_WITHDRAWAL);
 
     const game = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
@@ -172,9 +172,9 @@ describe("P0.2/P0.3 integration", () => {
     const invBefore = await prisma.inventory.findUniqueOrThrow({ where: { storeId_productId: { storeId, productId: productAId } } });
     const opsBefore = await prisma.operation.count({ where: { gameId } });
 
-    await expect(createPurchase({ storeId, items: [{ productId: productAId, quantity: 999999 }] })).rejects.toMatchObject({ code: "INSUFFICIENT_FUNDS" });
+    await expect(createPurchase({ gameId, storeId, items: [{ productId: productAId, quantity: 999999 }] })).rejects.toMatchObject({ code: "INSUFFICIENT_FUNDS" });
 
-    await expect(createSale({ storeId, productId: productAId, quantity: 999999, allowPartial: false })).rejects.toMatchObject({ code: "INSUFFICIENT_STOCK" });
+    await expect(createSale({ gameId, storeId, productId: productAId, quantity: 999999, allowPartial: false })).rejects.toMatchObject({ code: "INSUFFICIENT_STOCK" });
 
     const gameAfter = await prisma.game.findUniqueOrThrow({ where: { id: gameId } });
     const invAfter = await prisma.inventory.findUniqueOrThrow({ where: { storeId_productId: { storeId, productId: productAId } } });
@@ -208,8 +208,8 @@ describe("P0.2/P0.3 integration", () => {
     const key = `test-concurrent-${Date.now()}`;
 
     const results = await Promise.allSettled([
-      createPurchase({ storeId, items: [{ productId: productAId, quantity: 1, unitCost: "1500" }], idempotencyKey: key }),
-      createPurchase({ storeId, items: [{ productId: productAId, quantity: 1, unitCost: "1500" }], idempotencyKey: key }),
+      createPurchase({ gameId, storeId, items: [{ productId: productAId, quantity: 1, unitCost: "1500" }], idempotencyKey: key }),
+      createPurchase({ gameId, storeId, items: [{ productId: productAId, quantity: 1, unitCost: "1500" }], idempotencyKey: key }),
     ]);
 
     const fulfilled = results.filter(r => r.status === "fulfilled") as PromiseFulfilledResult<any>[];

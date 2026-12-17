@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import type { InventoryItem } from "../types/game";
 import { formatMoney } from "../utils/format";
 import { productEmoji } from "../utils/productVisuals";
@@ -24,16 +24,19 @@ export function AssortmentPanel({
   onPurchase,
   onPriceSave,
 }: AssortmentPanelProps) {
+  const [showTip, setShowTip] = useState(false);
   const outCount = inventory.filter((i) => i.quantity <= 0).length;
   const lowCount = inventory.filter((i) => i.quantity > 0 && i.quantity <= 3).length;
 
   return (
     <div className="panel-stack">
       <div>
-        <div className="panel-title">Ассортимент и полки</div>
-        <p className="panel-desc">
-          Закупайте товар по оптовой цене и меняйте цену продажи. Остатки сразу видно на полках магазина.
-        </p>
+        <div className="panel-title-row">
+          <div className="panel-title">Ассортимент и закупки</div>
+          <button type="button" className="info-dot" aria-label="Подсказка: закупка" onClick={() => setShowTip(v=>!v)}>i</button>
+        </div>
+        {showTip && <div className="tip-inline">Стоимость заказа уменьшает баланс, а остаток товара увеличивается.</div>}
+        <p className="panel-desc">Закупайте товары по закупочной цене и меняйте цену продажи. Остатки сразу видны на полках магазина.</p>
       </div>
 
       {(outCount > 0 || lowCount > 0) && (

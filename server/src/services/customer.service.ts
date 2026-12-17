@@ -21,9 +21,9 @@ function pickRandomWeighted<T>(arr: readonly T[], getWeight: (item: T) => number
   return arr[arr.length - 1];
 }
 
-export async function getNextCustomerVisit(storeId: string) {
-  const store = await prisma.store.findUnique({ where: { id: storeId } });
-  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден");
+export async function getNextCustomerVisit(storeId: string, gameId: string) {
+  const store = await prisma.store.findFirst({ where: { id: storeId, gameId } });
+  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
 
   // Reuse existing waiting visit if any
   const waiting = await prisma.customerVisit.findFirst({
@@ -63,7 +63,9 @@ export async function getNextCustomerVisit(storeId: string) {
   return visit;
 }
 
-export async function listVisits(storeId: string, limit = 20) {
+export async function listVisits(storeId: string, gameId: string, limit = 20) {
+  const store = await prisma.store.findFirst({ where: { id: storeId, gameId }, select: { id: true } });
+  if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
   return prisma.customerVisit.findMany({
     where: { storeId },
     include: { customer: true, product: true },

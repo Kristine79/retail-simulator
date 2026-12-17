@@ -86,9 +86,10 @@ function sameParams(a: SimParams, b: SimParams): boolean {
     && a.seed === b.seed;
 }
 
-function parseParams(metadata: unknown): SimParams | null {
+function parseParams(metadata: unknown, expectedKind?: string): SimParams | null {
   if (!metadata || typeof metadata !== "object") return null;
   const m = metadata as any;
+  if (expectedKind && m.kind !== expectedKind) return null;
   const p = m.params;
   if (!p || typeof p !== "object") return null;
   if (typeof m.gameId !== "string" || typeof m.storeId !== "string") return null;
@@ -102,6 +103,25 @@ function summaryFromMetadata(metadata: unknown): SimulationSummary | null {
   const m = metadata as any;
   if (m.kind !== "SIMULATION_RUN_COMPLETED" || !m.summary) return null;
   return m.summary as SimulationSummary;
+}
+
+function assertCompletedSimulationRecord(
+  existing: { gameId: string; type: OperationType; metadata: Prisma.JsonValue },
+  input: SimulateInput,
+  params: SimParams,
+) {
+  if (existing.gameId !== input.gameId || existing.type !== OperationType.SYSTEM) {
+    throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+  }
+  const existingParams = parseParams(existing.metadata, "SIMULATION_RUN_COMPLETED");
+  if (!existingParams || !sameParams(existingParams, params)) {
+    throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
+  }
+  const summary = summaryFromMetadata(existing.metadata);
+  if (!summary || summary.runKey !== input.idempotencyKey || summary.gameId !== input.gameId || summary.storeId !== input.storeId) {
+    throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Завершённый запуск симуляции с этим Idempotency-Key повреждён");
+  }
+  return summary;
 }
 
 async function getStoreOrThrow(gameId: string, storeId: string) {
@@ -133,7 +153,7 @@ async function ensureStartedRecord(input: SimulateInput, startDay: number, param
     if (existing.gameId !== input.gameId || existing.type !== OperationType.SYSTEM) {
       throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
     }
-    const existingParams = parseParams(existing.metadata);
+    const existingParams = parseParams(existing.metadata, "SIMULATION_RUN_STARTED");
     if (!existingParams || !sameParams(existingParams, params)) {
       throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
     }
@@ -172,7 +192,10 @@ async function ensureStartedRecord(input: SimulateInput, startDay: number, param
     if (isIdempotencyConflict(err)) {
       const raced = await prisma.operation.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
       if (raced) {
-        const existingParams = parseParams(raced.metadata);
+        if (raced.gameId !== input.gameId || raced.type !== OperationType.SYSTEM) {
+          throw new AppError(409, "IDEMPOTENCY_KEY_CONFLICT", "Idempotency-Key уже использован для другой операции");
+        }
+        const existingParams = parseParams(raced.metadata, "SIMULATION_RUN_STARTED");
         if (!existingParams || !sameParams(existingParams, params)) {
           throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
         }
@@ -215,16 +238,12 @@ export async function simulateDays(input: SimulateInput): Promise<SimulationSumm
   const completedKey = `${input.idempotencyKey}:completed`;
   const completedExisting = await prisma.operation.findUnique({ where: { idempotencyKey: completedKey } });
   if (completedExisting) {
-    const existingParams = parseParams(completedExisting.metadata);
-    if (existingParams && !sameParams(existingParams, params)) {
-      throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
-    }
-    const summary = summaryFromMetadata(completedExisting.metadata);
-    if (summary) return { ...summary, idempotent: true };
+    const summary = assertCompletedSimulationRecord(completedExisting, input, params);
+    return { ...summary, idempotent: true };
   }
 
   const started = await ensureStartedRecord(input, game.currentDay, params);
-  const startedParams = parseParams(started.record.metadata);
+  const startedParams = parseParams(started.record.metadata, "SIMULATION_RUN_STARTED");
   if (!startedParams || !sameParams(startedParams, params)) {
     throw new AppError(409, "SIMULATION_PARAMS_CONFLICT", "Запуск симуляции с этим Idempotency-Key уже существует с другими параметрами");
   }
@@ -300,6 +319,7 @@ export async function simulateDays(input: SimulateInput): Promise<SimulationSumm
       }
 
       const result = await withP2034Retry(() => createSale({
+        gameId: input.gameId,
         storeId: input.storeId,
         productId: product.id,
         quantity: requestedQty,
@@ -383,8 +403,10 @@ export async function simulateDays(input: SimulateInput): Promise<SimulationSumm
   } catch (err) {
     if (isIdempotencyConflict(err)) {
       const raced = await prisma.operation.findUnique({ where: { idempotencyKey: completedKey } });
-      const racedSummary = summaryFromMetadata(raced?.metadata);
-      if (racedSummary) return { ...racedSummary, idempotent: true };
+      if (raced) {
+        const racedSummary = assertCompletedSimulationRecord(raced, input, params);
+        return { ...racedSummary, idempotent: true };
+      }
     }
     throw err;
   }
