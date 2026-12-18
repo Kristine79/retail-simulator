@@ -143,6 +143,38 @@ export function MoneyPanel(props: MoneyPanelProps) {
           </div>
         )}
       </div>
+
+      <div className="panel-block game-card">
+        <div className="panel-title">Сверка баланса</div>
+        <p className="panel-desc">Быстрая проверка: расчётный баланс по журналу операций должен совпадать с фактическим балансом игры.</p>
+        {(() => {
+          const r = finance?.reconciliation;
+          if (!r) return <div className="text-sm text-[#7b6a54]">Нет данных для сверки.</div>;
+          const status = r.status ?? (r.matches ? "balanced" : "mismatch");
+          const diff = BigInt(r.difference ?? "0");
+          const diffAbs = diff < 0n ? -diff : diff;
+          const hasAmountMismatch = diff !== 0n;
+          return (
+            <div className="space-y-2 text-sm">
+              <div className={`rounded-xl px-3 py-2 font-semibold ${status === "balanced" ? "bg-emerald-50 text-emerald-700" : status === "insufficient_data" ? "bg-amber-50 text-amber-800" : "bg-rose-50 text-rose-700"}`}>
+                {status === "balanced"
+                  ? "Сходится до копейки"
+                  : status === "insufficient_data"
+                    ? "Недостаточно данных для сверки"
+                    : hasAmountMismatch
+                      ? `Расхождение: ${diff > 0n ? "+" : "−"}${formatMoney(diffAbs.toString())}`
+                      : "Обнаружена ошибка в журнале операций"}
+              </div>
+              {status === "balanced" && <div className="text-xs text-emerald-700">Расчётный и фактический баланс совпадают.</div>}
+              {status === "mismatch" && !hasAmountMismatch && <div className="text-xs text-rose-700">Итоговые суммы совпадают, но проверка журнала выявила ошибку.</div>}
+              <div className="flex items-center justify-between gap-3"><span>Расчётный баланс</span><strong>{formatMoney(r.expectedBalance)}</strong></div>
+              <div className="flex items-center justify-between gap-3"><span>Фактический баланс</span><strong>{formatMoney(r.actualBalance)}</strong></div>
+              <div className="flex items-center justify-between gap-3"><span>Расхождение</span><strong className={diff === 0n ? "text-emerald-700" : "text-rose-700"}>{diff > 0n ? "+" : diff < 0n ? "−" : ""}{formatMoney(diffAbs.toString())}</strong></div>
+              <div className="text-xs text-[#8a765c]">Подробности и проверка консистентности — во вкладке «Финансы».</div>
+            </div>
+          );
+        })()}
+      </div>
     </div>
   );
 }

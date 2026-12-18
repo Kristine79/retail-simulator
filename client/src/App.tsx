@@ -87,6 +87,7 @@ export function App() {
   const [demandCoeffs, setDemandCoeffs] = useState<any[]>([]);
   const [demandLogs, setDemandLogs] = useState<any[]>([]);
   const [demandResult, setDemandResult] = useState<any | null>(null);
+  const [demandStatus, setDemandStatus] = useState<any | null>(null);
   const [progressionStatus, setProgressionStatus] = useState<any | null>(null);
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
   const [focusProductId, setFocusProductId] = useState<string | null>(null);
@@ -95,6 +96,9 @@ export function App() {
 
   useEffect(() => {
     selectedStoreIdRef.current = selectedStoreId;
+    // Prevent showing another store's demand analysis/status.
+    setDemandResult(null);
+    setDemandStatus(null);
   }, [selectedStoreId]);
 
   const store = game?.stores?.find((s) => s.id === selectedStoreId) ?? game?.stores?.[0] ?? null;
@@ -234,6 +238,7 @@ export function App() {
     setAutomationLogs(autoLogs);
     setDemandCoeffs(((demand as any).coefficients) ?? []);
     setDemandLogs(((demand as any).logs) ?? []);
+    setDemandStatus(((demand as any).status) ?? null);
     setProgressionStatus((progression as any)?.status ?? null);
     setAutoDraft((prev) => {
       const next = { ...prev };
@@ -420,6 +425,7 @@ export function App() {
 
   const handleResetDemand = () => act(async () => {
     if (!game || !store) return;
+    if (!confirm(`Сбросить параметры адаптации спроса для точки «${store.name}» к 1.0? История продаж и операций сохранится.`)) return;
     const res = await api.resetDemand({ gameId: game.id, storeId: store.id });
     setDemandResult(null);
     await loadAll();
@@ -510,13 +516,6 @@ export function App() {
 
   const applyHistoryFilter = () => act(async () => { await loadAll(1, opType, opQuery, undefined, opLimit); });
 
-  const handleSeedDemoOps = () => act(async () => {
-    if (mode !== "demo") return;
-    await (api as any).seedDemoOperations?.(200);
-    await loadAll(1, opType, opQuery, undefined, opLimit);
-    notify("ok", "Добавлено 200 тестовых операций (demo)");
-  });
-
   const handleSelectStore = (storeId: string) => act(async () => {
     if (!storeId || storeId === selectedStoreId) return;
     setSelectedStoreId(storeId);
@@ -555,21 +554,56 @@ export function App() {
     }
   });
 
+  const openOperationFromReport = (operationId: string) => act(async () => {
+    if (!game) return;
+    // Read-only: fetch the operation and locate it in history.
+    const res = await (api as any).getOperation(game.id, operationId);
+    const target = (res?.operation ?? null) as Operation | null;
+    if (!target) { notify("err", "Операция не найдена"); return; }
+
+    const targetStoreId = (target as any).storeId ?? (target as any).store?.id ?? store?.id ?? game.stores?.[0]?.id;
+    if (!targetStoreId) { notify("err", "Не удалось определить магазин операции"); return; }
+
+    // Clear filters so the selected operation is not hidden by stale filters.
+    setOpType("");
+    setOpQuery("");
+    setOpPage(1);
+    setMobileView("history");
+    setTab("history");
+
+    const limit = opLimit || 20;
+    let foundPage = 1;
+    let found: Operation | null = null;
+    for (let page = 1; page <= 50; page++) {
+      const data = await api.getOperations({ gameId: game.id, storeId: targetStoreId, page, limit });
+      const items = data.items ?? [];
+      const hit = items.find((o) => o.id === operationId) ?? null;
+      if (hit) { found = hit; foundPage = page; break; }
+      const pages = Math.max(1, data.pages ?? page);
+      if (page >= pages || items.length === 0) break;
+    }
+
+    await loadAll(found ? foundPage : 1, "", "", targetStoreId, limit);
+    setSelectedOp(found ?? target);
+  });
+
   const openHistoryForReconciliation = (categoryKey: string) => {
-    const map: Record<string, string> = {
+    const typeMap: Record<string, string> = {
       salesRevenue: "SALE",
-      purchases: "PURCHASE",
       operatingExpenses: "OPERATING_EXPENSE",
       ownerWithdrawals: "OWNER_WITHDRAWAL",
       openingBalance: "OPENING_BALANCE",
     };
-    const nextType = map[categoryKey] ?? "";
+    // Purchases include both PURCHASE and AUTOMATION_PURCHASE; history filter supports a single type,
+    // so use text query that matches both descriptions.
+    const nextType = typeMap[categoryKey] ?? "";
+    const nextQuery = categoryKey === "purchases" ? "закуп" : "";
     setTab("history");
     setMobileView("history");
     setOpType(nextType);
-    setOpQuery("");
+    setOpQuery(nextQuery);
     setOpPage(1);
-    void act(async () => { await loadAll(1, nextType, "", undefined, opLimit); });
+    void act(async () => { await loadAll(1, nextType, nextQuery, undefined, opLimit); });
   };
 if (loading) return <div className="p-8 text-slate-600">Загрузка игры...</div>;
   if (!game || !store) return <div className="p-8 text-rose-700">Игра не найдена. Проверьте backend/API.</div>;
@@ -802,6 +836,12 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                 onServe={handleServe}
                 onSelectStore={handleSelectStore}
                 onSelectProduct={(productId) => { setDockTab("assortment"); setFocusProductId(productId); setMobileView("goods"); setTab("shop"); }}
+                demandCoeffs={demandCoeffs}
+                demandResult={demandResult}
+                demandStatus={demandStatus}
+                salesCount={finance?.metrics.salesCount ?? 0}
+                automationRules={automationRules}
+                automationEnabled={autoSettings.enabled}
               />
               <div className="mobile-event-ticker" aria-live="polite">
                 <span className="mobile-event-ticker__label">Событие</span>
@@ -957,6 +997,7 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                   onClick={handleConsistencyCheck}
                   disabled={busy || consistencyBusy}
                   className="btn-panel btn-panel--dark"
+                  style={{ padding: "8px 14px", fontSize: 13, borderRadius: 10, lineHeight: 1.25, alignSelf: "flex-start", whiteSpace: "nowrap" }}
                 >
                   {consistencyBusy ? "Проверка..." : "Проверить консистентность"}
                 </button>
@@ -964,11 +1005,22 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
 
               {(() => {
                 const r = finance.reconciliation;
-                const status = r.status ?? (r.matches ? "balanced" : "mismatch");
-                const diff = BigInt(r.difference ?? "0");
+                const rawDiffStr = String(r.difference ?? "0").trim();
+                let diff = 0n;
+                try {
+                  diff = BigInt(rawDiffStr);
+                } catch {
+                  const asNum = Number(rawDiffStr.replace(",", "."));
+                  diff = BigInt(Math.round((Number.isFinite(asNum) ? asNum : 0) * 100));
+                }
                 const diffAbs = diff < 0n ? -diff : diff;
+                // Round to kopecks: treat |diff| < 0.01 ₽ (i.e. < 1 kopeck) as no discrepancy.
+                const diffIsZero = diffAbs < 1n;
+                const rawStatus = r.status ?? (r.matches ? "balanced" : "mismatch");
+                const status = rawStatus === "insufficient_data" ? "insufficient_data" : (diffIsZero ? "balanced" : "mismatch");
+                const hasAmountMismatch = !diffIsZero;
                 const badge = status === "balanced"
-                  ? { text: "Сходится до копейки", cls: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200" }
+                  ? { text: "✅ Баланс сходится", cls: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200" }
                   : status === "insufficient_data"
                     ? { text: "Недостаточно данных", cls: "bg-amber-50 text-amber-800 ring-1 ring-amber-200" }
                     : { text: "Обнаружено расхождение", cls: "bg-rose-50 text-rose-700 ring-1 ring-rose-200" };
@@ -980,15 +1032,15 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                   { key: "ownerWithdrawals", label: "Изъятия владельца", sign: "-" as const, amount: r.ledgerWithdrawals, count: 0, operationTypes: ["OWNER_WITHDRAWAL"] },
                 ]);
                 return (
-                  <div className="mt-4 space-y-3 text-sm">
+                  <div className="mt-4 text-sm" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                     <div className={`rounded-xl px-3 py-3 font-bold ${badge.cls}`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span>{badge.text}</span>
                         <span className="text-xs font-semibold opacity-80">Проверено: {r.checkedAt ? formatDate(r.checkedAt) : "—"}</span>
                       </div>
-                      {status === "mismatch" && (
+                      {status === "mismatch" && hasAmountMismatch && (
                         <div className="mt-1 text-sm font-semibold">
-                          Расхождение: {diff > 0n ? "+" : diff < 0n ? "−" : ""}{formatMoney(diffAbs.toString())} ({diff > 0n ? "фактический баланс больше расчётного" : "фактический баланс меньше расчётного"})
+                          Расхождение: {diff > 0n ? "+" : "−"}{formatMoney(diffAbs.toString())} ({diff > 0n ? "фактический баланс больше расчётного" : "фактический баланс меньше расчётного"}).
                         </div>
                       )}
                       {status === "insufficient_data" && r.insufficientDataReason && (
@@ -996,7 +1048,7 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                       )}
                     </div>
 
-                    <div className="rounded-xl bg-white/60 px-3 py-3 ring-1 ring-[rgba(120,85,35,.12)]">
+                    <div style={{ background: "#f8f9fa", padding: "10px 12px", borderRadius: 8, marginTop: 4, marginBottom: 0 }}>
                       <div className="text-xs font-semibold uppercase tracking-wide text-[#8a765c]">Формула сверки</div>
                       <div className="mt-1 text-sm text-[#4c3a22]">{r.formula || "Начальный капитал + поступления от продаж − закупки − операционные расходы − изъятия владельца = расчётный баланс"}</div>
                     </div>
@@ -1019,19 +1071,25 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                       ))}
                     </div>
 
-                    <div className="border-t border-[rgba(120,85,35,.15)] pt-2" />
-                    <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
-                      <span className="min-w-0">Расчётный баланс</span><span className="whitespace-nowrap">{formatMoney(r.expectedBalance)}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
-                      <span className="min-w-0">Фактический баланс</span><span className="whitespace-nowrap">{formatMoney(r.actualBalance)}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
-                      <span className="min-w-0">Расхождение</span>
-                      <span className={`whitespace-nowrap ${diff === 0n ? "text-emerald-700" : "text-rose-700"}`}>{diff > 0n ? "+" : diff < 0n ? "−" : ""}{formatMoney(diffAbs.toString())}</span>
+                    <div style={{ borderTop: "1px solid #e5e7eb", paddingTop: 12, marginTop: 0 }}>
+                      <div className="flex items-center justify-between gap-3 px-3 py-2" style={{ fontWeight: 800, fontSize: 16 }}>
+                        <span className="min-w-0">Расчётный баланс</span><span className="whitespace-nowrap">{formatMoney(r.expectedBalance)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
+                        <span className="min-w-0">Фактический баланс</span><span className="whitespace-nowrap">{formatMoney(r.actualBalance)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 px-3 py-2 font-bold">
+                        <span className="min-w-0">Расхождение</span>
+                        <span className={`whitespace-nowrap ${diffIsZero ? "text-emerald-700" : "text-rose-700"}`}>{diffIsZero ? "" : (diff > 0n ? "+" : "−")}{formatMoney(diffAbs.toString())}</span>
+                      </div>
                     </div>
 
-                    <button type="button" className="text-sm font-semibold text-[#6b5536] underline" onClick={() => setReconDetailsOpen(v => !v)}>
+                    <button
+                      type="button"
+                      className="text-sm font-semibold text-[#6b5536]"
+                      style={{ marginTop: 0, alignSelf: "flex-start", padding: "8px 12px", borderRadius: 8, border: "1px solid #d8ccb8", background: "#f7f3ec", cursor: "pointer" }}
+                      onClick={() => setReconDetailsOpen(v => !v)}
+                    >
                       {reconDetailsOpen ? "Скрыть детали проверки" : "Показать детали проверки"}
                     </button>
 
@@ -1053,7 +1111,7 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                             {r.issues.map((issue: any, i: number) => (
                               <div key={`${issue.code}-${i}`} className="rounded-lg bg-rose-50 px-2 py-1 text-rose-700">
                                 {issue.message}
-                                {issue.operationId && <button type="button" className="ml-2 underline" onClick={() => { setSelectedOp(operations.find(o => o.id === issue.operationId) ?? null); setTab("history"); setMobileView("history"); }}>Открыть в истории</button>}
+                                {issue.operationId && <button type="button" className="ml-2 underline" onClick={() => void openOperationFromReport(issue.operationId!)}>Открыть в истории</button>}
                               </div>
                             ))}
                           </div>
@@ -1092,6 +1150,7 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                             {consistencyReport.issues.map((issue, i) => (
                               <div key={`${issue.code}-${i}`} className={`rounded-lg px-2 py-1 ${issue.severity === "error" ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-800"}`}>
                                 {issue.message}
+                                {issue.operationId && <button type="button" className="ml-2 underline" onClick={() => void openOperationFromReport(issue.operationId!)}>Открыть в истории</button>}
                               </div>
                             ))}
                           </div>
@@ -1128,9 +1187,6 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                     {Object.entries(opTypeLabels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                   </select>
                   <button type="button" onClick={() => { void applyHistoryFilter(); setMobileFiltersOpen(false); }} className="btn-panel btn-panel--dark history-apply">Применить</button>
-                  {mode === "demo" && (
-                    <button type="button" onClick={() => { void handleSeedDemoOps(); setMobileFiltersOpen(false); }} className="btn-panel history-apply" disabled={busy}>+200 тест</button>
-                  )}
                 </div>
               </div>
 
@@ -1232,7 +1288,12 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                 const items = (selectedOp.sale?.items ?? selectedOp.purchase?.items ?? []) as Array<any>;
                 const itemText = items.length
                   ? items.map((it: any) => `${it.product?.name ?? "Товар"} x${it.quantity}`).join(", ")
-                  : (selectedOp.metadata?.quantity ? `x${selectedOp.metadata.quantity}` : "—");
+                  : (selectedOp.metadata?.quantity ? `x${selectedOp.metadata.quantity}` : "-");
+                const before = BigInt(selectedOp.balanceBefore ?? "0");
+                const after = BigInt(selectedOp.balanceAfter ?? "0");
+                const delta = after - before;
+                const deltaAbs = delta < 0n ? -delta : delta;
+                const deltaText = `${delta > 0n ? "+" : delta < 0n ? "−" : ""}${formatMoney(deltaAbs.toString())}`;
                 return (
                 <div className="mt-4 rounded-2xl border border-[rgba(120,85,35,.16)] bg-white/60 p-4">
                   <div className="flex items-center justify-between gap-3">
@@ -1241,11 +1302,14 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                   </div>
                   <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
                     <div><span className="text-slate-500">ID:</span> {selectedOp.id}</div>
-                    <div><span className="text-slate-500">День:</span> {selectedOp.gameDay ?? "-"}</div>
-                    <div><span className="text-slate-500">Магазин:</span> {selectedOp.store?.name ?? "—"}</div>
+                    <div><span className="text-slate-500">Дата и время:</span> {formatDate(selectedOp.createdAt)}</div>
+                    <div><span className="text-slate-500">День игры:</span> {selectedOp.gameDay ?? "-"}</div>
+                    <div><span className="text-slate-500">Магазин:</span> {selectedOp.store?.name ?? "-"}</div>
                     <div><span className="text-slate-500">Тип:</span> {opTypeLabels[selectedOp.type] || selectedOp.type}</div>
-                    <div><span className="text-slate-500">Сумма:</span> <span className={amountToneClass(selectedOp.type, selectedOp.amount)}>{formatSignedMoney(selectedOp.amount, selectedOp.type)}</span></div>
-                    <div className="min-w-0"><span className="text-slate-500">Баланс до/после:</span> {formatMoney(selectedOp.balanceBefore)} → {formatMoney(selectedOp.balanceAfter)}</div>
+                    <div><span className="text-slate-500">Сумма операции:</span> <span className={amountToneClass(selectedOp.type, selectedOp.amount)}>{formatSignedMoney(selectedOp.amount, selectedOp.type)}</span></div>
+                    <div><span className="text-slate-500">Баланс до:</span> {formatMoney(selectedOp.balanceBefore)}</div>
+                    <div><span className="text-slate-500">Изменение баланса:</span> <span className={delta === 0n ? "text-slate-600" : delta > 0n ? "text-emerald-700 font-semibold" : "text-rose-700 font-semibold"}>{deltaText}</span></div>
+                    <div><span className="text-slate-500">Баланс после:</span> {formatMoney(selectedOp.balanceAfter)}</div>
                     <div className="sm:col-span-2 min-w-0 break-words"><span className="text-slate-500">Товар / кол-во:</span> {itemText}</div>
                     <div className="sm:col-span-2 min-w-0 break-words"><span className="text-slate-500">Описание:</span> {localizeOperationDescription(selectedOp.description)}</div>
                     {selectedOp.metadata && <pre className="sm:col-span-2 overflow-auto rounded-lg bg-white p-2 text-xs ring-1 ring-slate-200">{JSON.stringify(selectedOp.metadata, null, 2)}</pre>}
@@ -1321,6 +1385,113 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                 <div className="help-card__icon" aria-hidden="true">🚀</div>
                 <div className="help-card__title">Масштабируйте бизнес</div>
                 <div className="help-card__text">Выполняйте цели по выручке и продажам, чтобы улучшить ларёк до магазина, а затем открыть собственную торговую сеть.</div>
+              </div>
+            </div>
+
+            <div className="help-recon" style={{ marginTop: 18, paddingTop: 16, borderTop: "1px solid #e5decd" }}>
+              <div className="help-h" style={{ fontSize: 16, marginBottom: 6 }}>Сверка баланса (Ledger Reconciliation)</div>
+              <p className="panel-desc" style={{ marginTop: 0, marginBottom: 12 }}>
+                Раздел в «Деньги / Финансы», который проверяет, сходится ли денежный баланс игры с журналом финансовых операций.
+              </p>
+
+              <div className="help-list">
+                <div className="help-item">
+                  <div className="help-item__n">1</div>
+                  <div>
+                    <div className="help-item__t">Назначение</div>
+                    <div className="help-item__p">Ledger Reconciliation сравнивает расчётный баланс (по операциям) с фактическим балансом игры. Это внутренняя проверка целостности финансового журнала, а не автоматическое исправление ошибок.</div>
+                  </div>
+                </div>
+
+                <div className="help-item">
+                  <div className="help-item__n">2</div>
+                  <div>
+                    <div className="help-item__t">Формула</div>
+                    <div className="help-item__p">
+                      <strong>Начальный капитал + поступления от продаж − закупки − операционные расходы − изъятия владельца = расчётный баланс.</strong>
+                      <div style={{ marginTop: 6 }}>
+                        <div><strong>Начальный капитал</strong> — стартовые деньги игры (OPENING_BALANCE).</div>
+                        <div><strong>Поступления от продаж</strong> — деньги, полученные от покупателей (SALE).</div>
+                        <div><strong>Закупки</strong> — обычные и автоматические закупки товара (PURCHASE, AUTOMATION_PURCHASE).</div>
+                        <div><strong>Операционные расходы</strong> — списания расходов (OPERATING_EXPENSE).</div>
+                        <div><strong>Изъятия владельца</strong> — личные изъятия из кассы (OWNER_WITHDRAWAL).</div>
+                      </div>
+                      <div style={{ marginTop: 6 }}>
+                        Себестоимость продаж (COGS) используется для расчёта валовой прибыли, но <strong>не вычитается повторно</strong> из денежного баланса: деньги уже были списаны при закупке товара.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="help-item">
+                  <div className="help-item__n">3</div>
+                  <div>
+                    <div className="help-item__t">Статусы</div>
+                    <div className="help-item__p">
+                      <div><strong>Баланс сходится</strong> — расчётный и фактический баланс совпадают, проверки целостности журнала пройдены.</div>
+                      <div><strong>Обнаружено расхождение</strong> — есть отличие балансов или нарушена целостность цепочки/дельт операций.</div>
+                      <div><strong>Недостаточно данных</strong> — данных недостаточно для достоверной проверки (например, нет начального баланса или журнала операций).</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="help-item">
+                  <div className="help-item__n">4</div>
+                  <div>
+                    <div className="help-item__t">Какие проверки выполняются</div>
+                    <div className="help-item__p">
+                      <div>• Совпадение итогового расчётного и фактического баланса.</div>
+                      <div>• Последовательность цепочки <code>balanceBefore</code> / <code>balanceAfter</code> между операциями.</div>
+                      <div>• Соответствие денежного изменения типу операции (продажа увеличивает баланс, закупка/расход/изъятие уменьшают, нейтральные операции не меняют).</div>
+                      <div>• Совпадение <code>balanceAfter</code> последней операции с текущим <code>Game.balance</code>.</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="help-item">
+                  <div className="help-item__n">5</div>
+                  <div>
+                    <div className="help-item__t">Как пользоваться</div>
+                    <div className="help-item__p">
+                      1. Откройте вкладку «Финансы».<br />
+                      2. Найдите блок «Сверка баланса».<br />
+                      3. Нажмите «Проверить консистентность».<br />
+                      4. Посмотрите статус и сумму расхождения (если есть).<br />
+                      5. Откройте «Показать детали проверки», чтобы увидеть проверки и найденные проблемы.<br />
+                      6. Если у проблемы есть ссылка на операцию, нажмите «Открыть в истории» — откроется соответствующая операция.
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="help-recon" style={{ marginTop: 18, paddingTop: 16, borderTop: "1px solid #e5decd" }}>
+              <div className="help-h" style={{ fontSize: 16, marginBottom: 6 }}>Адаптация спроса и автозаказ</div>
+              <div className="help-list">
+                <div className="help-item">
+                  <div className="help-item__n">6</div>
+                  <div>
+                    <div className="help-item__t">Адаптация спроса</div>
+                    <div className="help-item__p">
+                      На панели «Развитие» нажмите «Проанализировать спрос». Анализ использует продажи выбранной точки за последние 3 завершённых игровых дня и корректирует коэффициенты спроса (0.9 / 1.0 / 1.1). Новые коэффициенты влияют на будущие запросы покупателей и симуляцию; история продаж не пересчитывается.
+                      <div style={{ marginTop: 6 }}><strong>Сброс:</strong> кнопка «Сбросить к 1.0» возвращает параметры адаптации выбранной точки к начальному значению после подтверждения. История продаж, операции и другие данные магазина не удаляются.</div>
+                    </div>
+                  </div>
+                </div>
+                <div className="help-item">
+                  <div className="help-item__n">7</div>
+                  <div>
+                    <div className="help-item__t">Автозаказ</div>
+                    <div className="help-item__p">В разделе «Автозаказ» можно настроить правила пополнения по товарам (порог остатка и количество закупки), общий переключатель и резерв баланса. Автозаказ срабатывает после продажи; при нехватке средств закупка не выполняется, а событие фиксируется в журнале.</div>
+                  </div>
+                </div>
+                <div className="help-item">
+                  <div className="help-item__n">8</div>
+                  <div>
+                    <div className="help-item__t">Demo Mode</div>
+                    <div className="help-item__p">Демо-режим работает локально в браузере (localStorage) и не требует backend/БД. Он подходит для быстрого просмотра интерфейса. Для проверки реальной серверной логики и PostgreSQL используйте обычный запуск с backend.</div>
+                  </div>
+                </div>
               </div>
             </div>
 

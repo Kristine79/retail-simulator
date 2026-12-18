@@ -217,7 +217,9 @@ export function computeLedgerConsistencyReport(params: {
           ? "Расхождений не обнаружено. Расчётный баланс совпадает с фактическим."
           : status === "insufficient_data"
             ? (reconciliation.insufficientDataReason ?? "Недостаточно данных для проверки.")
-            : `Обнаружено расхождение: ${reconciliation.difference ?? "0"} коп. (фактический - расчётный).`,
+            : (reconciliation.difference ?? "0") === "0"
+              ? "Итоговые суммы совпадают, но проверка журнала операций выявила ошибку (цепочка балансов / дельта операции / связь с текущим балансом)."
+              : `Обнаружено расхождение: ${reconciliation.difference ?? "0"} коп. (фактический - расчётный).`,
     },
   };
 }

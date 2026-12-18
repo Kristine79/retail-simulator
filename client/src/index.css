@@ -1348,3 +1348,108 @@ img,svg{display:block}
 .assortment-panel .product-card__buy-controls{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
 .assortment-panel .product-card__input--qty{width:44px;min-width:44px;height:28px;text-align:center}
 .assortment-panel .product-card__buy{height:28px;padding:0 10px;white-space:nowrap;flex-shrink:0}
+
+/* ===== Store scene: fixed 4x3 shelves, pager, customer bubble ===== */
+.store-shelves,
+.scene-store--STORE .store-shelves,
+.scene-store--CHAIN .store-shelves{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-content:start}
+
+.shelves-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;min-width:0}
+.shelves-head__label{font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#7a7a6e}
+.shelf-pager{display:inline-flex;align-items:center;gap:6px;background:rgba(255,250,240,.75);border:1px solid #ddd4c1;border-radius:999px;padding:2px 6px}
+.shelf-pager__btn{width:24px;height:24px;border-radius:999px;border:1px solid #d8ccb3;background:#fffaf0;color:#5c6864;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
+.shelf-pager__btn:disabled{opacity:.45;cursor:not-allowed}
+.shelf-pager__text{font-size:10px;font-weight:700;color:#6a766f;white-space:nowrap;min-width:84px;text-align:center}
+
+.shelf-slot--wanted{outline:2px solid rgba(240,200,106,.95);box-shadow:0 0 0 3px rgba(240,200,106,.18);position:relative}
+.shelf-slot--locked{background:linear-gradient(180deg,#f7f4ec,#efe9dc);border:1px dashed #cfc6b2;opacity:.85}
+.shelf-item--locked{align-items:center;justify-content:center;text-align:center;gap:4px;padding:6px 4px}
+.shelf-emoji--locked{font-size:18px;filter:grayscale(.1)}
+.shelf-name--locked{font-size:10px;font-weight:700;color:#7a857f;white-space:normal;line-height:1.2}
+.shelf-locked-note{font-size:9px;color:#8a857f;line-height:1.2}
+.shelf-plank--locked{opacity:.45}
+
+/* customer bubble */
+.speech-bubble__order-item{margin-top:8px;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:#f7f4ea;border:1px solid #e5decd}
+.speech-bubble__order-item.is-missing{background:#fcf3f2;border-color:#efcfcc}
+.speech-bubble__order-emoji{font-size:20px;line-height:1}
+.speech-bubble__order-name{font-size:13px;font-weight:700;color:#2b3a37;min-width:0}
+.speech-bubble__order-qty{font-size:13px;font-weight:800;color:#2b3a37}
+.speech-bubble__order-miss{margin-left:auto;font-size:10px;font-weight:800;color:#c44f45;white-space:nowrap}
+.speech-bubble--empty .speech-bubble__text{margin-top:0}
+
+@media (max-width: 800px) {
+  .store-shelves,
+  .scene-store--STORE .store-shelves,
+  .scene-store--CHAIN .store-shelves{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+}
+@media (max-width: 520px) {
+  .store-shelves,
+  .scene-store--STORE .store-shelves,
+  .scene-store--CHAIN .store-shelves{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* queue ghosts */
+.customer-figure{position:relative}
+.customer-queue{position:absolute;left:0;bottom:8px;display:flex;gap:6px;z-index:0;pointer-events:none}
+.customer-queue__ghost{width:34px;height:44px;border-radius:14px;background:linear-gradient(180deg,rgba(255,247,232,.55),rgba(236,220,192,.45));border:2px solid rgba(216,204,179,.55);box-shadow:0 6px 10px rgba(0,0,0,.05)}
+.customer-queue__ghost:nth-child(2){transform:translateY(4px) scale(.92);opacity:.75}
+.customer-figure__avatar{position:relative;z-index:1}
+
+/* ===== Activity board above cashier + customer bubble reposition ===== */
+.store-counter-wrap{flex-direction:column;align-items:center;justify-content:flex-end;gap:10px}
+.activity-board{width:100%;max-width:240px}
+.activity-board__frame{
+  background:linear-gradient(180deg,#2f5a4f 0%, #24463d 100%);
+  border:3px solid #8a6a45;
+  border-radius:10px;
+  padding:8px 10px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.08), 0 6px 12px rgba(0,0,0,.14);
+  color:#edf3e8;
+}
+.activity-board__title{
+  display:flex;align-items:center;gap:6px;
+  font-size:9px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;
+  color:#f0ddb0;margin-bottom:7px;padding-bottom:6px;border-bottom:1px dashed rgba(240,221,176,.28);
+}
+.activity-board__title-icon{font-size:11px;line-height:1}
+.activity-board__rows{display:flex;flex-direction:column;gap:5px}
+.activity-board__row{display:grid;grid-template-columns:14px 58px minmax(0,1fr);align-items:start;gap:6px;font-size:10px;line-height:1.25}
+.activity-board__icon{font-size:11px;line-height:1.2}
+.activity-board__label{color:#cfe0d4;font-weight:700;white-space:nowrap}
+.activity-board__value{color:#f6f8f2;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.activity-board__value.is-muted{color:#c9d5cd;font-weight:600}
+.activity-board__value.is-up{color:#9be3b3}
+.activity-board__value.is-down{color:#ffcf9e}
+.activity-board__value.is-on{color:#dff6b8}
+.activity-board__sub{color:#cfe0d4;font-weight:600}
+
+/* Move customer bubble away from cashier (desktop) */
+.scene-customer-area{right:auto !important;left:28px !important;bottom:132px !important;top:auto !important;width:min(280px,28vw) !important}
+.scene-customer-area .speech-bubble::after{left:34px}
+@media (max-width:1100px){
+  .scene-customer-area{position:relative !important;right:auto !important;left:auto !important;bottom:auto !important;top:auto !important;width:auto !important;max-width:340px !important;margin:10px 18px 0 !important}
+  .store-counter-wrap{align-items:stretch}
+  .activity-board{max-width:none}
+}
+@media (max-width:800px){
+  .activity-board__row{grid-template-columns:14px 56px minmax(0,1fr);font-size:10px}
+  .activity-board__frame{padding:8px 9px}
+}
+
+@media (max-width:1100px){
+  .store-body,
+  .scene-store--KIOSK .store-body,
+  .scene-store--STORE .store-body,
+  .scene-store--CHAIN .store-body{grid-template-columns:1fr !important; min-height:0}
+  .store-counter-wrap{margin-top:8px}
+}
+@media (max-width:800px){
+  .scene-customer-area{display:none !important}
+}
+
+/* Activity board refinements */
+.activity-board__value{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.25}
+.activity-board__value--waiting{display:inline-flex;align-items:flex-start;gap:6px;color:#c9d5cd}
+.activity-board__dot{width:6px;height:6px;border-radius:999px;background:#d7c27a;flex:0 0 auto;margin-top:3px;box-shadow:0 0 0 2px rgba(215,194,122,.15)}
+.activity-board__row + .activity-board__row{padding-top:5px;border-top:1px dashed rgba(240,221,176,.14)}

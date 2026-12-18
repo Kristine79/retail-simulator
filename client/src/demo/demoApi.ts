@@ -1,6 +1,7 @@
 import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, Operation, Product, SimulationResult } from "../types/game";
 import { computeLedgerConsistencyReport, computeLedgerReconciliation } from "../utils/ledgerReconciliation";
 import { DEMO_STORAGE_KEY } from "./keys";
+import { computeAdaptationAnalysis, ADAPTATION_WINDOW_DAYS } from "../../../server/src/services/adaptationFormula.ts";
 
 type StoreKind = "KIOSK" | "SHOP" | "BRANCH";
 
@@ -31,6 +32,12 @@ type DemoState = {
 };
 
 const nowIso = () => new Date().toISOString();
+let _lastOpTs = 0;
+const nextOpTs = () => {
+  const t = Date.now();
+  _lastOpTs = Math.max(t, _lastOpTs + 1);
+  return new Date(_lastOpTs).toISOString();
+};
 const rub = (r: number) => String(Math.round(r * 100));
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
@@ -43,14 +50,32 @@ function p(id:string,name:string,category:string,description:string,buy:number,s
 // Required assortment (agreed)
 const KIOSK_PRODUCTS: DemoProduct[] = [
   p("p-water","Вода 0.5 л","Напитки","Питьевая вода",70,130),
-  p("p-bread","Хлеб","Еда","Свежий батон",90,150),
+  p("p-bread","Хлеб","Хлеб","Белый батон",90,150),
   p("p-milk","Молоко 1 л","Молочка","Молоко 3.2%",110,180),
   p("p-choco","Шоколад","Сладости","Плитка молочного шоколада",120,200),
-  p("p-chips","Чипсы","Снеки","Картофельные чипсы",100,160),
+  p("p-chips","Чипсы","Снэки","Картофельные чипсы",100,160),
   p("p-coffee","Кофе баночный","Напитки","Холодный кофе",150,250),
 ];
+const KIOSK_EXTRA_PRODUCTS: DemoProduct[] = [
+  p("p-tea","Чай холодный","Напитки","Чай 0.5 л",80,140),
+  p("p-yogurt","Йогурт","Молочка","Питьевой йогурт",70,130),
+  p("p-bun","Булочка","Хлеб","Сдобная булочка",60,110),
+  p("p-juice2","Сок яблочный","Напитки","Сок 0.2 л",60,110),
+  p("p-kefir","Кефир 1 л","Молочка","Кефир 2.5%",95,150),
+  p("p-cookie2","Печенье овсяное","Сладости","Овсяное печенье",70,120),
+  p("p-nuts","Орехи","Снэки","Арахис жареный",90,160),
+  p("p-gum","Жвачка","Сладости","Жевательная резинка",40,80),
+  p("p-water2","Вода 1 л","Напитки","Питьевая вода 1 л",90,150),
+  p("p-croissant","Круассан","Хлеб","Круассан классический",85,150),
+  p("p-rye","Хлеб ржаной","Хлеб","Ржаной хлеб",80,140),
+  p("p-soda","Лимонад","Напитки","Газированный напиток",75,130),
+  p("p-choco2","Шоколад тёмный","Сладости","Горький шоколад",130,210),
+  p("p-crackers","Крекер","Снэки","Солёный крекер",65,120),
+  p("p-milkshake","Молочный коктейль","Молочка","Коктейль ванильный",120,190),
+  p("p-bar","Батончик","Сладости","Шоколадный батончик",70,130),
+];
 const STORE_EXTRA_PRODUCTS: DemoProduct[] = [
-  p("p-cream","Сливки","Молочка","Сливки для кофе",110,170),
+  p("p-cream","Сметана","Молочка","Сметана для еды",110,170),
   p("p-cookie","Печенье","Сладости","Песочное печенье",80,130),
   p("p-juice","Сок 1 л","Напитки","Фруктовый сок",140,220),
 ];
@@ -58,7 +83,7 @@ const STORE_EXTRA_PRODUCTS: DemoProduct[] = [
 function makeInitialState(): DemoState {
   const gameId = "demo-game";
   const store1: DemoStore = { id: "demo-store-1", gameId, name: "Ларёк у метро", type: "KIOSK", stage: "KIOSK" };
-  const products: DemoProduct[] = clone(KIOSK_PRODUCTS);
+  const products: DemoProduct[] = clone([...KIOSK_PRODUCTS, ...KIOSK_EXTRA_PRODUCTS]);
   const inv = (storeId: string, qtys: Record<string, number>): DemoInv[] => products.filter(pr=>qtys[pr.id]!==undefined).map(pr => ({
     id: `inv_${storeId}_${pr.id}`, storeId, productId: pr.id, quantity: qtys[pr.id], averageCost: pr.purchasePrice, product: pr,
   }));
@@ -75,13 +100,17 @@ function makeInitialState(): DemoState {
   // Sale day 1: Вода 2*130=260 (COGS 140) => 46 380.00
   // Sale day 1: Хлеб 1*150=150 (COGS 90) => 46 530.00
   // Expense day 1: Аренда 1 000.00 => 45 530.00
+  // Deterministic, strictly increasing timestamps keep ledger chain order stable in reconciliation.
+  const t0 = Date.parse("2026-04-01T08:00:00.000Z");
+  const ts = (n: number) => new Date(t0 + n * 60_000).toISOString();
   const operations: any[] = [
-    { id: opId(), type:"OPENING_BALANCE", amount:"5000000", balanceBefore:"0", balanceAfter:"5000000", description:"Начальный баланс", createdAt: nowIso(), gameDay:0, storeId: store1.id, store:{id:store1.id,name:store1.name} },
-    { id: opId(), type:"PURCHASE", amount:"388000", balanceBefore:"5000000", balanceAfter:"4612000", description:"Закупка: Вода 0.5 л x10, Хлеб x8, Молоко 1 л x6, Шоколад x5, Чипсы x6, Кофе баночный x4", createdAt: nowIso(), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
-    { id: opId(), type:"SALE", amount:"26000", cogsAmount:"14000", balanceBefore:"4612000", balanceAfter:"4638000", description:"Продажа: Вода 0.5 л x2", createdAt: nowIso(), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
-    { id: opId(), type:"SALE", amount:"15000", cogsAmount:"9000", balanceBefore:"4638000", balanceAfter:"4653000", description:"Продажа: Хлеб x1", createdAt: nowIso(), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
-    { id: opId(), type:"OPERATING_EXPENSE", amount:"100000", balanceBefore:"4653000", balanceAfter:"4553000", description:"Расход (RENT): Аренда за день", createdAt: nowIso(), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
+    { id: opId(), type:"OPENING_BALANCE", amount:"5000000", balanceBefore:"0", balanceAfter:"5000000", description:"Начальный баланс", createdAt: ts(0), gameDay:0, storeId: store1.id, store:{id:store1.id,name:store1.name} },
+    { id: opId(), type:"PURCHASE", amount:"388000", balanceBefore:"5000000", balanceAfter:"4612000", description:"Закупка: Вода 0.5 л x10, Хлеб x8, Молоко 1 л x6, Шоколад x5, Чипсы x6, Кофе баночный x4", createdAt: ts(1), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
+    { id: opId(), type:"SALE", amount:"26000", cogsAmount:"14000", balanceBefore:"4612000", balanceAfter:"4638000", description:"Продажа: Вода 0.5 л x2", createdAt: ts(2), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
+    { id: opId(), type:"SALE", amount:"15000", cogsAmount:"9000", balanceBefore:"4638000", balanceAfter:"4653000", description:"Продажа: Хлеб x1", createdAt: ts(3), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
+    { id: opId(), type:"OPERATING_EXPENSE", amount:"100000", balanceBefore:"4653000", balanceAfter:"4553000", description:"Расход (RENT): Аренда за день", createdAt: ts(4), gameDay:1, storeId: store1.id, store:{id:store1.id,name:store1.name} },
   ];
+  _lastOpTs = Math.max(_lastOpTs, ...operations.map((o) => Date.parse(String(o.createdAt))).filter(Number.isFinite));
   const visits: DemoState["visits"] = [
     { id:"v1", storeId:store1.id, customerId:"c1", productId:"p-water", requestedQty:2, servedQty:2, unmetQty:0, status:"SERVED", note:"Анна купила Вода 0.5 л x2", createdAt: nowIso(), customer: customers[0], product: products[0] },
     { id:"v2", storeId:store1.id, customerId:"c3", productId:"p-bread", requestedQty:1, servedQty:1, unmetQty:0, status:"SERVED", note:"Марина купила Хлеб x1", createdAt: nowIso(), customer: customers[2], product: products[1] },
@@ -90,7 +119,7 @@ function makeInitialState(): DemoState {
     version: 1,
     game: { id: gameId, name: "Демо-игра: Ларёк у метро", currentStage:"KIOSK", currentDay: 2, balance:"4553000", initialBalance:"5000000", stores:[store1] },
     products,
-    inventory: inv(store1.id, { "p-water": 8, "p-bread": 7, "p-milk": 6, "p-choco": 5, "p-chips": 6, "p-coffee": 4 }),
+    inventory: inv(store1.id, { "p-water": 8, "p-bread": 7, "p-milk": 6, "p-choco": 5, "p-chips": 6, "p-coffee": 4, "p-tea": 0, "p-yogurt": 0, "p-bun": 0, "p-juice2": 0, "p-kefir": 0, "p-cookie2": 0, "p-nuts": 0, "p-gum": 0, "p-water2": 0, "p-croissant": 0, "p-rye": 0, "p-soda": 0, "p-choco2": 0, "p-crackers": 0, "p-milkshake": 0, "p-bar": 0 }),
     customers,
     visits,
     operations,
@@ -121,6 +150,16 @@ function loadState(): DemoState {
         reserveBalance: typeof cur.reserveBalance === "string" ? cur.reserveBalance : String(cur.reserveBalance ?? "0"),
       };
     }
+    // Ensure demo catalog products exist in saved state (qty 0 for new ones), without changing existing balances.
+    const catalog: DemoProduct[] = [...KIOSK_PRODUCTS, ...KIOSK_EXTRA_PRODUCTS, ...STORE_EXTRA_PRODUCTS];
+    for (const prod of catalog) {
+      if (!st.products.find((p: any) => p.id === prod.id)) st.products.push(clone(prod));
+      for (const store of st.game?.stores ?? []) {
+        if (!st.inventory.find((i: any) => i.storeId === store.id && i.productId === prod.id)) {
+          st.inventory.push({ id: `inv_${store.id}_${prod.id}`, storeId: store.id, productId: prod.id, quantity: 0, averageCost: prod.purchasePrice, product: clone(prod) } as any);
+        }
+      }
+    }
     return st;
   } catch {
     return makeInitialState();
@@ -139,7 +178,11 @@ function storeById(storeId: string) {
 }
 function invFor(storeId: string) { return state.inventory.filter(i => i.storeId === storeId).map(clone); }
 function pushOp(op: any) {
-  const full: any = { id: op.id ?? opId(), createdAt: op.createdAt ?? nowIso(), ...op };
+  const createdAt = op.createdAt ?? nextOpTs();
+  // Keep monotonic timestamps for deterministic ledger ordering when many ops are created within the same millisecond.
+  const createdAtMs = Date.parse(createdAt);
+  if (Number.isFinite(createdAtMs)) _lastOpTs = Math.max(_lastOpTs, createdAtMs);
+  const full: any = { id: op.id ?? opId(), ...op, createdAt };
   if (full.store?.id && !full.storeId) full.storeId = full.store.id;
   state.operations.unshift(full);
   return full;
@@ -255,27 +298,81 @@ function runAutoForProduct(storeId: string, productId: string) {
 
 function applyDemandAnalysis(storeId: string) {
   storeById(storeId);
-  const ops = state.operations.filter(o => o.storeId === storeId && o.type === "SALE" && (o.gameDay ?? 0) >= Math.max(1, state.game.currentDay - 2));
-  const byProduct = new Map<string, number>();
-  for (const o of ops) {
-    const name = (o.description || "").replace("Продажа: ", "").split(" x")[0];
-    const prod = state.products.find(p => name.startsWith(p.name));
-    const qty = Number((o.description || "").match(/x(\d+)/)?.[1] ?? 1);
-    if (prod) byProduct.set(prod.id, (byProduct.get(prod.id) ?? 0) + qty);
+  const completedDays = state.game.currentDay; // days 0..currentDay-1 are completed
+  const windowDays = ADAPTATION_WINDOW_DAYS;
+  const windowToDay = state.game.currentDay - 1;
+  const windowFromDay = state.game.currentDay - windowDays;
+
+  const inventory = state.inventory.filter((i: any) => i.storeId === storeId && i.product?.isActive);
+  const existingCoeffs = new Map(state.demandCoeffs.map((c: any) => [c.productId, c]));
+
+  const soldByProduct: Record<string, number> = {};
+  if (completedDays >= windowDays) {
+    const ops = state.operations.filter((o: any) => o.storeId === storeId && o.type === "SALE" && (o.gameDay ?? 0) >= windowFromDay && (o.gameDay ?? 0) <= windowToDay);
+    for (const o of ops) {
+      const name = (o.description || "").replace("Продажа: ", "").split(" x")[0];
+      const prod = state.products.find((p: any) => name.startsWith(p.name));
+      const qty = Number((o.description || "").match(/x(\d+)/)?.[1] ?? 1);
+      if (prod) soldByProduct[prod.id] = (soldByProduct[prod.id] ?? 0) + qty;
+    }
   }
-  const items: any[] = [];
-  for (const c of state.demandCoeffs) {
-    const sold = byProduct.get(c.productId) ?? 0;
-    const prev = c.demandCoefficient;
-    let next = prev;
-    let reason = "Стабильный спрос";
-    if (sold >= 6) { next = Math.min(1.5, +(prev + 0.1).toFixed(2)); reason = "Спрос вырос"; }
-    else if (sold === 0) { next = Math.max(0.7, +(prev - 0.1).toFixed(2)); reason = "Спроса не было"; }
-    c.demandCoefficient = next; c.observationsCount += 1; c.updatedAt = nowIso();
-    state.demandLogs.unshift({ id: uid("dlog"), gameId: state.game.id, storeId, productId: c.productId, previousCoefficient: prev, newCoefficient: next, reason, createdAt: nowIso(), product: { id:c.productId, name:c.productName } });
-    items.push({ productId:c.productId, productName:c.productName, demandCoefficient:next, previousCoefficient:prev, soldQtyLastWindow:sold, avgSoldQty:sold/3, ratio: prev? next/prev:null, reason, changed: next !== prev });
+
+  const analysis = computeAdaptationAnalysis({
+    products: inventory.map((inv: any) => ({ productId: inv.productId, productName: inv.product.name })),
+    soldByProduct,
+    previousCoefficients: Object.fromEntries(inventory.map((inv: any) => [inv.productId, existingCoeffs.get(inv.productId)?.demandCoefficient])),
+    completedDays,
+    windowDays,
+  });
+
+  if (!analysis.applied) {
+    state.demandResult = analysis;
+    return state.demandResult;
   }
-  state.demandResult = { applied: true, reason: "Анализ выполнен (демо)", window:{ fromDay: Math.max(1,state.game.currentDay-2), toDay: state.game.currentDay, completedDaysRequired:3, completedDays:3 }, items };
+
+  // Apply computed coefficients to demo state (same formula/side effects as server).
+  for (const item of analysis.items) {
+    const coeff = existingCoeffs.get(item.productId);
+    if (coeff) {
+      coeff.demandCoefficient = item.demandCoefficient;
+      coeff.baseCoefficient = 1.0;
+      coeff.observationsCount = windowDays;
+      coeff.updatedAt = nowIso();
+    } else {
+      state.demandCoeffs.push({
+        productId: item.productId,
+        productName: item.productName,
+        demandCoefficient: item.demandCoefficient,
+        baseCoefficient: 1.0,
+        observationsCount: windowDays,
+        updatedAt: nowIso(),
+      });
+    }
+
+    if (item.changed) {
+      state.demandLogs.unshift({
+        id: uid("dlog"),
+        gameId: state.game.id,
+        storeId,
+        productId: item.productId,
+        previousCoefficient: item.previousCoefficient,
+        newCoefficient: item.demandCoefficient,
+        reason: item.reason,
+        metadata: {
+          kind: "DEMAND_ANALYSIS",
+          windowFromDay,
+          windowToDay,
+          soldQty: item.soldQtyLastWindow,
+          avgSoldQty: item.avgSoldQty,
+          ratio: item.ratio,
+        },
+        createdAt: nowIso(),
+        product: { id: item.productId, name: item.productName },
+      });
+    }
+  }
+
+  state.demandResult = analysis;
   return state.demandResult;
 }
 
@@ -458,6 +555,12 @@ export const demoApi = {
       operations: state.operations as any,
     });
   },
+  getOperation: async (gameId: string, id: string) => {
+    if (gameId !== state.game.id) throw Object.assign(new Error("Игра не найдена"), { code:"GAME_NOT_FOUND", status:404 });
+    const op = state.operations.find((o: any) => o.id === id);
+    if (!op) throw Object.assign(new Error("Операция не найдена"), { code:"OPERATION_NOT_FOUND", status:404 });
+    return { operation: JSON.parse(JSON.stringify(op)) };
+  },
   simulate: async (body: { gameId: string; storeId: string; days: number; customersPerDay: number; seed?: string | number }, idempotencyKey: string) => {
     ensureStoreInGame(body.storeId, body.gameId);
     if (idempotencyKey && state.seenIdempotency[idempotencyKey]) { const cached = clone(state.seenIdempotency[idempotencyKey]); if (cached && typeof cached === "object") { cached.idempotent = true; if (cached.result && typeof cached.result === "object") cached.result.idempotent = true; } return cached; }
@@ -498,9 +601,73 @@ export const demoApi = {
     save();
     return { settings: clone(cur) };
   },
-  getDemandCoefficients: async (storeId: string, gameId: string) => { ensureStoreInGame(storeId, gameId); return { storeId, gameId, coefficients: clone(state.demandCoeffs), logs: clone(state.demandLogs.slice(0,20)) }; },
+  getDemandCoefficients: async (storeId: string, gameId: string) => {
+    ensureStoreInGame(storeId, gameId);
+    const WINDOW_DAYS = 3;
+    const completedDays = state.game.currentDay; // days 0..currentDay-1 are completed
+    const windowToDay = state.game.currentDay - 1;
+    const windowFromDay = state.game.currentDay - WINDOW_DAYS;
+    // Read-only facts from saved sales operations (no adaptation mutation).
+    const saleOps = state.operations.filter((o: any) => o.storeId === storeId && o.type === "SALE");
+    const windowOps = completedDays >= WINDOW_DAYS
+      ? saleOps.filter((o: any) => (o.gameDay ?? 0) >= windowFromDay && (o.gameDay ?? 0) <= windowToDay)
+      : [];
+    const soldByProduct = new Map<string, number>();
+    for (const o of windowOps) {
+      const name = (o.description || "").replace("Продажа: ", "").split(" x")[0];
+      const prod = state.products.find((p: any) => name.startsWith(p.name));
+      const qty = Number((o.description || "").match(/x(\d+)/)?.[1] ?? 1);
+      if (prod) soldByProduct.set(prod.id, (soldByProduct.get(prod.id) ?? 0) + qty);
+    }
+    const totalSoldInWindow = [...soldByProduct.values()].reduce((a,b)=>a+b,0);
+    const coefficients = state.demandCoeffs.map((c: any) => ({ ...c, soldQtyLastWindow: soldByProduct.get(c.productId) ?? 0 }));
+    return {
+      storeId,
+      gameId,
+      coefficients: clone(coefficients),
+      logs: clone(state.demandLogs.slice(0, 20)),
+      status: {
+        hasSales: saleOps.length > 0,
+        totalSalesCount: saleOps.length,
+        completedDays,
+        completedDaysRequired: WINDOW_DAYS,
+        window: { fromDay: windowFromDay, toDay: windowToDay },
+        windowHasSales: totalSoldInWindow > 0,
+        totalSoldInWindow,
+      },
+    };
+  },
   analyzeDemand: async (body: { gameId: string; storeId: string }) => { ensureStoreInGame(body.storeId, body.gameId); const result = applyDemandAnalysis(body.storeId); save(); return { result: clone(result) }; },
-  resetDemand: async (body: { gameId: string; storeId: string }) => { ensureStoreInGame(body.storeId, body.gameId); state.demandCoeffs.forEach(c=>{ c.demandCoefficient = 1.0; c.baseCoefficient = 1.0; }); state.demandLogs = []; state.demandResult = null; save(); return { ok:true, resetCount: state.demandCoeffs.length }; },
+  resetDemand: async (body: { gameId: string; storeId: string }) => {
+    ensureStoreInGame(body.storeId, body.gameId);
+    let resetCount = 0;
+    const now = nowIso();
+    for (const c of state.demandCoeffs) {
+      if (c.demandCoefficient !== 1.0 || c.observationsCount !== 0) {
+        state.demandLogs.unshift({
+          id: uid("dlog"),
+          gameId: body.gameId,
+          storeId: body.storeId,
+          productId: c.productId,
+          previousCoefficient: c.demandCoefficient,
+          newCoefficient: 1.0,
+          reason: "Сброс коэффициентов к 1.0",
+          metadata: { kind: "RESET", resetAt: now },
+          createdAt: now,
+          product: { id: c.productId, name: c.productName },
+        });
+        c.demandCoefficient = 1.0;
+        c.baseCoefficient = 1.0;
+        c.observationsCount = 0;
+        c.updatedAt = now;
+        resetCount++;
+      }
+    }
+    // Sales/history/operations are NOT touched. Logs keep RESET entries (consistent with server).
+    state.demandResult = null;
+    save();
+    return { ok: true, resetCount };
+  },
   getProgression: async (gameId: string) => { if (gameId !== state.game.id) throw Object.assign(new Error("Игра не найдена"), { code:"GAME_NOT_FOUND", status:404 }); return { status: progressionStatus() }; },
   upgradeStage: async (gameId: string) => {
     if (gameId !== state.game.id) throw Object.assign(new Error("Игра не найдена"), { code:"GAME_NOT_FOUND", status:404 });

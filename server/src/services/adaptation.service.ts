@@ -1,18 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../middleware/error-handler.js";
+import { computeAdaptationAnalysis, ADAPTATION_WINDOW_DAYS, ADAPTATION_MIN_COEFF, ADAPTATION_MAX_COEFF, round2, clampCoeff } from "./adaptationFormula.js";
 
-const MIN_COEFF = 0.8;
-const MAX_COEFF = 1.2;
-const WINDOW_DAYS = 3;
-
-function clamp(v: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, v));
-}
-
-function round2(v: number) {
-  return Math.round(v * 100) / 100;
-}
+const MIN_COEFF = ADAPTATION_MIN_COEFF;
+const MAX_COEFF = ADAPTATION_MAX_COEFF;
+const WINDOW_DAYS = ADAPTATION_WINDOW_DAYS;
 
 export interface DemandCoefficientView {
   productId: string;
@@ -29,13 +22,37 @@ export interface DemandCoefficientView {
 export async function getDemandCoefficients(storeId: string, gameId: string) {
   const store = await prisma.store.findFirst({ where: { id: storeId, gameId } });
   if (!store) throw new AppError(404, "STORE_NOT_FOUND", "Магазин не найден в этой игре");
+  const game = await prisma.game.findUnique({ where: { id: gameId }, select: { currentDay: true } });
+  if (!game) throw new AppError(404, "GAME_NOT_FOUND", "Игра не найдена");
 
-  const [params, products] = await Promise.all([
+  const completedDays = game.currentDay; // days 0..currentDay-1 are completed
+  const windowToDay = game.currentDay - 1;
+  const windowFromDay = game.currentDay - WINDOW_DAYS;
+
+  const [params, products, salesCount, windowSaleItems] = await Promise.all([
     prisma.adaptationParameter.findMany({ where: { storeId }, include: { product: true }, orderBy: { product: { name: "asc" } } }),
     prisma.inventory.findMany({ where: { storeId, product: { isActive: true } }, include: { product: true }, orderBy: { product: { name: "asc" } } }),
+    prisma.sale.count({ where: { storeId } }),
+    completedDays >= WINDOW_DAYS
+      ? prisma.saleItem.findMany({
+          where: {
+            sale: {
+              storeId,
+              operation: { gameDay: { gte: windowFromDay, lte: windowToDay } },
+            },
+          },
+          select: { productId: true, quantity: true },
+        })
+      : Promise.resolve([] as { productId: string; quantity: number }[]),
   ]);
 
   const byProduct = new Map(params.map((p) => [p.productId, p]));
+  const soldByProduct = new Map<string, number>();
+  for (const item of windowSaleItems) {
+    soldByProduct.set(item.productId, (soldByProduct.get(item.productId) ?? 0) + item.quantity);
+  }
+  const totalSoldInWindow = [...soldByProduct.values()].reduce((a, b) => a + b, 0);
+
   const coefficients = products.map((inv) => {
     const p = byProduct.get(inv.productId);
     return {
@@ -45,6 +62,8 @@ export async function getDemandCoefficients(storeId: string, gameId: string) {
       baseCoefficient: p?.baseCoefficient ?? 1.0,
       observationsCount: p?.observationsCount ?? 0,
       updatedAt: p?.updatedAt ?? null,
+      // Read-only sales fact for the current adaptation window (no mutation of coefficients).
+      soldQtyLastWindow: soldByProduct.get(inv.productId) ?? 0,
     };
   });
 
@@ -55,7 +74,21 @@ export async function getDemandCoefficients(storeId: string, gameId: string) {
     take: 20,
   });
 
-  return { storeId, gameId: store.gameId, coefficients, logs };
+  return {
+    storeId,
+    gameId: store.gameId,
+    coefficients,
+    logs,
+    status: {
+      hasSales: salesCount > 0,
+      totalSalesCount: salesCount,
+      completedDays,
+      completedDaysRequired: WINDOW_DAYS,
+      window: { fromDay: windowFromDay, toDay: windowToDay },
+      windowHasSales: totalSoldInWindow > 0,
+      totalSoldInWindow,
+    },
+  };
 }
 
 export async function resetDemandCoefficients(input: { gameId: string; storeId: string }) {
@@ -107,157 +140,87 @@ export async function analyzeDemand(input: { gameId: string; storeId: string }) 
   });
   if (inventory.length === 0) throw new AppError(400, "NO_PRODUCTS", "В магазине нет активных товаров для анализа");
 
-  if (completedDays < WINDOW_DAYS) {
-    const existing = await prisma.adaptationParameter.findMany({ where: { storeId: input.storeId } });
-    const byProduct = new Map(existing.map((p) => [p.productId, p]));
-    return {
-      applied: false,
-      reason: `Недостаточно данных: завершено дней ${completedDays} из ${WINDOW_DAYS}. Анализ доступен после ${WINDOW_DAYS} завершённых игровых дней.`,
-      window: { fromDay: windowFromDay, toDay: windowToDay, completedDaysRequired: WINDOW_DAYS, completedDays },
-      items: inventory.map((inv) => {
-        const prev = byProduct.get(inv.productId)?.demandCoefficient ?? 1.0;
-        return {
-          productId: inv.productId,
-          productName: inv.product.name,
-          demandCoefficient: prev,
-          previousCoefficient: prev,
-          soldQtyLastWindow: 0,
-          avgSoldQty: 0,
-          ratio: null,
-          reason: "Недостаточно данных (мало завершённых дней)",
-          changed: false,
-        };
-      }),
-    };
+  const existing = await prisma.adaptationParameter.findMany({ where: { storeId: input.storeId } });
+  const byProduct = new Map(existing.map((p) => [p.productId, p]));
+
+  // Aggregate sold qty per product in last 3 completed days (only when window is valid).
+  const soldByProduct: Record<string, number> = {};
+  if (completedDays >= WINDOW_DAYS) {
+    const saleItems = await prisma.saleItem.findMany({
+      where: {
+        sale: {
+          storeId: input.storeId,
+          operation: { gameDay: { gte: windowFromDay, lte: windowToDay } },
+        },
+      },
+      select: { productId: true, quantity: true },
+    });
+    for (const item of saleItems) {
+      soldByProduct[item.productId] = (soldByProduct[item.productId] ?? 0) + item.quantity;
+    }
   }
 
-  // Aggregate sold qty per product in last 3 completed days.
-  const saleItems = await prisma.saleItem.findMany({
-    where: {
-      sale: {
-        storeId: input.storeId,
-        operation: { gameDay: { gte: windowFromDay, lte: windowToDay } },
-      },
-    },
-    select: { productId: true, quantity: true },
+  const analysis = computeAdaptationAnalysis({
+    products: inventory.map((inv) => ({ productId: inv.productId, productName: inv.product.name })),
+    soldByProduct,
+    previousCoefficients: Object.fromEntries(inventory.map((inv) => [inv.productId, byProduct.get(inv.productId)?.demandCoefficient])),
+    completedDays,
+    windowDays: WINDOW_DAYS,
   });
 
-  const soldByProduct = new Map<string, number>();
-  for (const item of saleItems) {
-    soldByProduct.set(item.productId, (soldByProduct.get(item.productId) ?? 0) + item.quantity);
+  if (!analysis.applied) {
+    return analysis;
   }
 
-  const totalSold = [...soldByProduct.values()].reduce((a, b) => a + b, 0);
-  if (totalSold === 0) {
-    // keep coefficients unchanged, explain
-    const existing = await prisma.adaptationParameter.findMany({ where: { storeId: input.storeId } });
-    const byProduct = new Map(existing.map((p) => [p.productId, p]));
-    return {
-      applied: false,
-      reason: `Недостаточно данных: за последние ${WINDOW_DAYS} завершённых дня (дни ${windowFromDay}-${windowToDay}) нет продаж.`,
-      window: { fromDay: windowFromDay, toDay: windowToDay, completedDaysRequired: WINDOW_DAYS, completedDays },
-      items: inventory.map((inv) => {
-        const prev = byProduct.get(inv.productId)?.demandCoefficient ?? 1.0;
-        return {
-          productId: inv.productId,
-          productName: inv.product.name,
-          demandCoefficient: prev,
-          previousCoefficient: prev,
-          soldQtyLastWindow: 0,
-          avgSoldQty: 0,
-          ratio: null,
-          reason: "Нет продаж за окно анализа",
-          changed: false,
-        };
-      }),
-    };
-  }
-
-  const avgSoldQty = totalSold / inventory.length;
-  const items: DemandCoefficientView[] = [];
-
-  for (const inv of inventory) {
-    const soldQty = soldByProduct.get(inv.productId) ?? 0;
-    const ratio = avgSoldQty > 0 ? soldQty / avgSoldQty : null;
-
-    let newCoefficient = 1.0;
-    let reason = "Спрос на обычном уровне";
-    if (ratio !== null) {
-      if (ratio >= 1.2) {
-        newCoefficient = 1.1;
-        reason = "Спрос выше обычного (продаж больше среднего)";
-      } else if (ratio <= 0.8) {
-        newCoefficient = 0.9;
-        reason = "Спрос ниже обычного (продаж меньше среднего)";
-      } else {
-        newCoefficient = 1.0;
-        reason = "Спрос около среднего";
-      }
-      if (soldQty === 0) reason = "Продаж не было за окно анализа";
-    }
-    newCoefficient = round2(clamp(newCoefficient, MIN_COEFF, MAX_COEFF));
-
-    const existing = await prisma.adaptationParameter.findUnique({
-      where: { storeId_productId: { storeId: input.storeId, productId: inv.productId } },
-    });
-    const previousCoefficient = existing?.demandCoefficient ?? 1.0;
-    const changed = Math.abs(previousCoefficient - newCoefficient) > 0.001;
-
+  // Apply computed coefficients to DB (same rules/side effects as before).
+  const items: any[] = [];
+  for (const item of analysis.items) {
     const param = await prisma.adaptationParameter.upsert({
-      where: { storeId_productId: { storeId: input.storeId, productId: inv.productId } },
+      where: { storeId_productId: { storeId: input.storeId, productId: item.productId } },
       create: {
         gameId: input.gameId,
         storeId: input.storeId,
-        productId: inv.productId,
-        demandCoefficient: newCoefficient,
+        productId: item.productId,
+        demandCoefficient: item.demandCoefficient,
         baseCoefficient: 1.0,
         observationsCount: WINDOW_DAYS,
       },
       update: {
-        demandCoefficient: newCoefficient,
+        demandCoefficient: item.demandCoefficient,
         baseCoefficient: 1.0,
         observationsCount: WINDOW_DAYS,
       },
     });
 
-    if (changed) {
+    if (item.changed) {
       await prisma.adaptationLog.create({
         data: {
           gameId: input.gameId,
           storeId: input.storeId,
-          productId: inv.productId,
-          previousCoefficient,
-          newCoefficient,
-          reason,
+          productId: item.productId,
+          previousCoefficient: item.previousCoefficient,
+          newCoefficient: item.demandCoefficient,
+          reason: item.reason,
           metadata: {
             kind: "DEMAND_ANALYSIS",
             windowFromDay,
             windowToDay,
-            soldQty,
-            avgSoldQty: round2(avgSoldQty),
-            ratio: ratio === null ? null : round2(ratio),
+            soldQty: item.soldQtyLastWindow,
+            avgSoldQty: item.avgSoldQty,
+            ratio: item.ratio,
           },
         },
       });
     }
 
     items.push({
-      productId: inv.productId,
-      productName: inv.product.name,
+      ...item,
       demandCoefficient: param.demandCoefficient,
-      previousCoefficient,
-      soldQtyLastWindow: soldQty,
-      avgSoldQty: round2(avgSoldQty),
-      ratio: ratio === null ? null : round2(ratio),
-      reason,
-      changed,
     });
   }
 
   return {
-    applied: true,
-    reason: `Анализ выполнен за последние ${WINDOW_DAYS} завершённых дня (дни ${windowFromDay}-${windowToDay}).`,
-    window: { fromDay: windowFromDay, toDay: windowToDay, completedDaysRequired: WINDOW_DAYS, completedDays },
+    ...analysis,
     items,
   };
 }

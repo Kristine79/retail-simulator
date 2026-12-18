@@ -222,6 +222,18 @@ export interface DemandCoefficient {
   baseCoefficient?: number;
   observationsCount?: number;
   updatedAt?: string | null;
+  /** Read-only: sales qty in the current adaptation window (if enough completed days). */
+  soldQtyLastWindow?: number;
+}
+
+export interface DemandStatus {
+  hasSales: boolean;
+  totalSalesCount: number;
+  completedDays: number;
+  completedDaysRequired: number;
+  window: { fromDay: number; toDay: number };
+  windowHasSales: boolean;
+  totalSoldInWindow: number;
 }
 
 export interface AdaptationLogEntry {

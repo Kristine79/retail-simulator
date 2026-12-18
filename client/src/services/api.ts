@@ -65,6 +65,10 @@ export const api = {
     if (storeId) sp.set("storeId", storeId);
     return request<LedgerConsistencyReport>(`/api/finance/consistency?${sp.toString()}`);
   },
+  getOperation: (gameId: string, id: string) => {
+    const sp = new URLSearchParams({ gameId });
+    return request<{ operation: Operation }>(`/api/operations/${encodeURIComponent(id)}?${sp.toString()}`);
+  },
 
   simulate: (body: { gameId: string; storeId: string; days: number; customersPerDay: number; seed?: string | number }, idempotencyKey: string) =>
     request<{ result: SimulationResult }>("/api/simulation/run", {
