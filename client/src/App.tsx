@@ -5,7 +5,7 @@ import { DEMO_MODE_KEY, type DemoMode } from "./demo/keys";
 import type { AutomationLog, AutomationRule, CustomerVisit, FinanceSummary, Game, InventoryItem, LedgerConsistencyReport, Operation, SimulationResult } from "./types/game";
 import { amountToneClass, formatDate, formatMoney, formatSignedMoney, localizeOperationDescription, opTypeLabels, toKopecks } from "./utils/format";
 import { runIdempotent } from "./utils/idempotency";
-import { StoreScene, type SceneFlash } from "./components/StoreScene";
+import { StoreScene, type SceneFlash, type LastReceipt } from "./components/StoreScene";
 import { EventFeed } from "./components/EventFeed";
 import { AssortmentPanel } from "./components/AssortmentPanel";
 import { MoneyPanel } from "./components/MoneyPanel";
@@ -44,6 +44,7 @@ export function App() {
   const [finance, setFinance] = useState<FinanceSummary | null>(null);
   const [operations, setOperations] = useState<Operation[]>([]);
   const [recentOps, setRecentOps] = useState<Operation[]>([]);
+  const [todayOps, setTodayOps] = useState<Operation[]>([]);
   const [opTotal, setOpTotal] = useState(0);
   const [opPage, setOpPage] = useState(1);
   const [opPages, setOpPages] = useState(1);
@@ -53,6 +54,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>("shop");
   const [dockTab, setDockTab] = useState<DockTab>("assortment");
   const [mobileView, setMobileView] = useState<MobileView>("hall");
+  const [manageDrawerOpen, setManageDrawerOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileKpiOpen, setMobileKpiOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
@@ -62,6 +64,7 @@ export function App() {
   const [activeTip, setActiveTip] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [sceneFlash, setSceneFlash] = useState<SceneFlash | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<LastReceipt | null>(null);
   const [tourStep, setTourStep] = useState<TourStepId | null>(null);
   const tourStartedRef = useRef(false);
 
@@ -100,6 +103,18 @@ export function App() {
     setDemandResult(null);
     setDemandStatus(null);
   }, [selectedStoreId]);
+
+  useEffect(() => {
+    if (!manageDrawerOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setManageDrawerOpen(false); };
+    const onResize = () => { if (window.innerWidth >= 1440) setManageDrawerOpen(false); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [manageDrawerOpen]);
 
   const store = game?.stores?.find((s) => s.id === selectedStoreId) ?? game?.stores?.[0] ?? null;
 
@@ -186,16 +201,17 @@ export function App() {
     }
     setAutoSettings(nextAutoSettings);
 
-    const [invRes, finRes, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes, progressionRes, recentOpsRes] = await Promise.allSettled([
+    const [invRes, finRes, opsRes, visitsRes, autoRulesRes, autoLogsRes, demandRes, progressionRes, recentOpsRes, todayOpsRes] = await Promise.allSettled([
       api.getInventory(storeId, g.id),
       api.getFinance(g.id, storeId),
       api.getOperations({ gameId: g.id, storeId, page: nextPage, limit: nextLimit, type: nextType || undefined, q: nextQuery || undefined }),
-      api.getVisits(storeId, g.id),
+      api.getVisits(storeId, g.id, 100),
       api.getAutomationRules(storeId, g.id),
       api.getAutomationLogs(storeId, g.id, 10),
       api.getDemandCoefficients(storeId, g.id),
       api.getProgression(g.id),
       api.getOperations({ gameId: g.id, storeId, page: 1, limit: 8 }),
+      api.getOperations({ gameId: g.id, storeId, gameDay: g.currentDay, page: 1, limit: 100 }),
     ]);
 
     if (seq !== loadSeqRef.current) return;
@@ -223,6 +239,7 @@ export function App() {
     const demand = demandRes.status === "fulfilled" ? demandRes.value : { coefficients: [], logs: [] as any[] };
     const progression = progressionRes.status === "fulfilled" ? progressionRes.value : { status: null };
     const recent = recentOpsRes.status === "fulfilled" ? recentOpsRes.value.items : [] as Operation[];
+    const today = todayOpsRes.status === "fulfilled" ? todayOpsRes.value.items : [] as Operation[];
 
     setInventory(inv);
     setFinance(fin);
@@ -231,6 +248,7 @@ export function App() {
     setOpPage(ops.page);
     setOpPages(Math.max(1, ops.pages));
     setRecentOps(recent);
+    setTodayOps(today);
     setVisits(visitsData.visits);
     const waiting = visitsData.visits.find((v) => v.status === "WAITING") || null;
     setVisit(waiting);
@@ -325,6 +343,7 @@ export function App() {
   const handleNextCustomer = () => act(async () => {
     if (!store || !game) return;
     const res = await api.nextCustomer(store.id, game.id);
+    setLastReceipt(null);
     setVisit(res.visit);
     await loadAll();
     notify("ok", `Покупатель подошёл: ${res.visit.customer.name} хочет ${res.visit.product.name} x${res.visit.requestedQty}`);
@@ -332,19 +351,54 @@ export function App() {
 
   const handleServe = () => act(async () => {
     if (!store || !visit || !game) return;
+    const servedVisit = visit;
     const body = { gameId: game.id, storeId: store.id, productId: visit.productId, quantity: visit.requestedQty, allowPartial: true, customerVisitId: visit.id };
     const res = await runIdempotent("sale", body, (key) => api.sell(body, key));
     await loadAll();
     if (res.sale && res.unmetDemand) {
+      setLastReceipt({
+        kind: "partial",
+        customerName: servedVisit.customer.name,
+        productName: servedVisit.product.name,
+        productCategory: servedVisit.product.category,
+        requestedQty: servedVisit.requestedQty,
+        soldQty: Number(res.unmetDemand.servedQty ?? res.sale.items?.[0]?.quantity ?? 0),
+        unmetQty: Number(res.unmetDemand.unmetQty ?? 0),
+        unitPrice: String(servedVisit.product.sellingPrice),
+        totalAmount: String(res.sale.totalAmount ?? "0"),
+      });
       flashScene("info", `Частично: продано ${res.unmetDemand.servedQty} шт., не хватило ${res.unmetDemand.unmetQty}`);
       notify("ok", `Частично обслужено: продано ${res.unmetDemand.servedQty}, не хватило ${res.unmetDemand.unmetQty} (упущенный спрос зафиксирован)`);
       if (tourStep === 3) setTourStep(4);
     } else if (res.sale) {
+      const soldQty = Number(res.sale.items?.[0]?.quantity ?? servedVisit.requestedQty);
+      setLastReceipt({
+        kind: "sale",
+        customerName: servedVisit.customer.name,
+        productName: servedVisit.product.name,
+        productCategory: servedVisit.product.category,
+        requestedQty: servedVisit.requestedQty,
+        soldQty,
+        unmetQty: 0,
+        unitPrice: String(servedVisit.product.sellingPrice),
+        totalAmount: String(res.sale.totalAmount ?? "0"),
+      });
       const total = res.sale.totalAmount ? `+${formatMoney(res.sale.totalAmount)}` : `×${res.sale.items[0].quantity}`;
       flashScene("sale", `Продажа: ${visit.product.name} ${total}`);
       notify("ok", `Продажа проведена: ${visit.product.name} x${res.sale.items[0].quantity}`);
       if (tourStep === 3) setTourStep(4);
     } else {
+      setLastReceipt({
+        kind: "unmet",
+        customerName: servedVisit.customer.name,
+        productName: servedVisit.product.name,
+        productCategory: servedVisit.product.category,
+        requestedQty: servedVisit.requestedQty,
+        soldQty: 0,
+        unmetQty: servedVisit.requestedQty,
+        unitPrice: String(servedVisit.product.sellingPrice),
+        totalAmount: "0",
+      });
       flashScene("unmet", `Нет в наличии: ${visit.product.name} — упущенный спрос`);
       notify("err", `Покупатель ушёл: ${visit.product.name} нет в наличии (упущенный спрос зафиксирован)`);
       if (tourStep === 3) setTourStep(4);
@@ -638,9 +692,15 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
 
   const goMobile = (view: MobileView) => {
     setMobileView(view);
-    if (view === "hall" || view === "goods") setTab("shop");
-    else setTab(view);
-    if (view !== "hall" && view !== "goods") refresh();
+    if (view === "hall" || view === "goods") {
+      setTab("shop");
+      if (view === "goods") setManageDrawerOpen(true);
+      if (view === "hall") setManageDrawerOpen(false);
+    } else {
+      setManageDrawerOpen(false);
+      setTab(view);
+      refresh();
+    }
   };
 
   return (
@@ -743,7 +803,10 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                     setTab(t.k);
                     if (t.k === "shop") setMobileView("hall");
                     else setMobileView(t.k);
-                    if (t.k !== "shop") refresh();
+                    if (t.k !== "shop") {
+                      setManageDrawerOpen(false);
+                      refresh();
+                    }
                   }}
                 >
                   <span aria-hidden="true">{t.icon}</span> {t.label}
@@ -768,6 +831,21 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                   ))}
                 </select>
               </label>
+              {tab === "shop" && (
+                <button
+                  type="button"
+                  onClick={() => setManageDrawerOpen(true)}
+                  className="hud-btn hud-btn--ghost hud-btn--drawer-toggle"
+                  aria-haspopup="dialog"
+                  aria-expanded={manageDrawerOpen}
+                  aria-controls="management-drawer"
+                  title="Открыть управление магазином"
+                >
+                  <span aria-hidden="true">⚙️</span>
+                  <span>Управление</span>
+                  {outOfStockCount > 0 && <span className="hud-btn__badge">{outOfStockCount}</span>}
+                </button>
+              )}
               <button type="button" onClick={handleAdvanceDay} disabled={busy} className="hud-btn hud-btn--gold hud-btn--desktop-only" data-tour="next-day">
                 Следующий день
               </button>
@@ -835,13 +913,16 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
                 onNextCustomer={handleNextCustomer}
                 onServe={handleServe}
                 onSelectStore={handleSelectStore}
-                onSelectProduct={(productId) => { setDockTab("assortment"); setFocusProductId(productId); setMobileView("goods"); setTab("shop"); }}
+                onSelectProduct={(productId) => { setDockTab("assortment"); setFocusProductId(productId); setMobileView("goods"); setTab("shop"); setManageDrawerOpen(true); }}
                 demandCoeffs={demandCoeffs}
                 demandResult={demandResult}
                 demandStatus={demandStatus}
                 salesCount={finance?.metrics.salesCount ?? 0}
                 automationRules={automationRules}
                 automationEnabled={autoSettings.enabled}
+                visits={visits}
+                lastReceipt={lastReceipt}
+                todayOps={todayOps}
               />
               <div className="mobile-event-ticker" aria-live="polite">
                 <span className="mobile-event-ticker__label">Событие</span>
@@ -852,8 +933,12 @@ if (loading) return <div className="p-8 text-slate-600">Загрузка игр�
               </div>
             </div>
 
-            <aside className={`min-w-0 shop-goods-pane ${mobileView === "hall" ? "mobile-hidden" : ""}`}>
+            {manageDrawerOpen && <button type="button" className="manage-drawer-backdrop" aria-label="Закрыть панель управления" onClick={() => setManageDrawerOpen(false)} />}
+            <aside id="management-drawer" className={`min-w-0 shop-goods-pane ${mobileView === "hall" ? "mobile-hidden" : ""} ${manageDrawerOpen ? "is-drawer-open" : ""}`}>
               <section className="panel-card dock">
+                <div className="drawer-close-row">
+                  <button type="button" className="drawer-close-btn" onClick={() => setManageDrawerOpen(false)} aria-label="Закрыть панель управления">×</button>
+                </div>
                 <div className="dock-head">
                   <div>
                     <h2 className="dock-title">Управление магазином</h2>

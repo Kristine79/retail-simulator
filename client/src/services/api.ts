@@ -35,7 +35,7 @@ export const api = {
   getInventory: (storeId: string, gameId: string) => request<{ inventory: InventoryItem[] }>(`/api/inventory?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}`),
 
   nextCustomer: (storeId: string, gameId: string) => request<{ visit: CustomerVisit }>("/api/customers/next", { method: "POST", body: JSON.stringify({ storeId, gameId }) }),
-  getVisits: (storeId: string, gameId: string) => request<{ visits: CustomerVisit[] }>(`/api/customers/visits?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}&limit=10`),
+  getVisits: (storeId: string, gameId: string, limit = 20) => request<{ visits: CustomerVisit[] }>(`/api/customers/visits?storeId=${encodeURIComponent(storeId)}&gameId=${encodeURIComponent(gameId)}&limit=${Math.min(100, Math.max(1, Math.floor(limit)))}`),
 
   purchase: (body: { gameId: string; storeId: string; items: { productId: string; quantity: number; unitCost?: string }[]; supplier?: string }, idempotencyKey?: string) =>
     request<any>("/api/purchases", { method: "POST", body: JSON.stringify(body), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {} }),

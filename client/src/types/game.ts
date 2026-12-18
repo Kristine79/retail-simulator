@@ -53,6 +53,9 @@ export interface CustomerVisit {
   servedQty: number;
   unmetQty: number;
   status: "WAITING" | "SERVED" | "PARTIALLY_SERVED" | "LEFT_UNMET";
+  saleId?: string | null;
+  operationId?: string | null;
+  unmetOperationId?: string | null;
   note: string;
   createdAt: string;
   customer: Customer;

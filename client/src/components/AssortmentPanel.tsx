@@ -208,7 +208,7 @@ export function AssortmentPanel({ inventory, busy, buyQty, priceEdit, setBuyQty,
                 </div>
               </div>
 
-              <div className="product-card__mid">
+              <div className="product-card__right">
                 <div className="product-card__prices">
                   <span className="product-card__price-tag">Цена: <b>{moneyShort(item.product.sellingPrice)}</b></span>
                   <span className="product-card__price-tag is-muted">Закупка: <b>{moneyShort(item.product.purchasePrice)}</b></span>
@@ -224,9 +224,6 @@ export function AssortmentPanel({ inventory, busy, buyQty, priceEdit, setBuyQty,
                   />
                   <button type="button" onClick={() => onPriceSave(item.productId)} disabled={busy} className="btn-small product-card__ok" title="Сохранить цену">ОК</button>
                 </div>
-              </div>
-
-              <div className="product-card__right">
                 <div className="product-card__buy-controls">
                   <input
                     ref={(el) => { qtyRefs.current[item.productId] = el; }}

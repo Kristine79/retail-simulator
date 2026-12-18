@@ -86,8 +86,8 @@ export function EventFeed({ visits, operations, automationLogs }: EventFeedProps
             <div key={item.id} className={`feed-item feed-item--${item.tone}`}>
               <span className="feed-icon" aria-hidden="true">{item.icon}</span>
               <div className="feed-copy">
-                <div className="feed-title">{item.title}</div>
-                {item.detail && <div className="feed-detail">{item.detail}</div>}
+                <div className="feed-title" title={item.title}>{item.title}</div>
+                {item.detail && <div className="feed-detail" title={item.detail}>{item.detail}</div>}
               </div>
               <span className="feed-time">{timeLabel(item.createdAt)}</span>
             </div>

@@ -397,7 +397,7 @@ export const demoApi = {
   },
   getInventory: async (storeId: string, gameId: string) => { ensureStoreInGame(storeId, gameId); return { inventory: invFor(storeId) }; },
   nextCustomer: async (storeId: string, gameId: string) => { ensureStoreInGame(storeId, gameId); const existing = state.visits.find(v => v.storeId===storeId && v.status==="WAITING"); return { visit: clone(existing ?? makeVisit(storeId)) }; },
-  getVisits: async (storeId: string, gameId: string) => { ensureStoreInGame(storeId, gameId); return { visits: clone(state.visits.filter(v=>v.storeId===storeId).slice(0,10)) }; },
+  getVisits: async (storeId: string, gameId: string, limit = 20) => { ensureStoreInGame(storeId, gameId); const lim = Math.min(100, Math.max(1, Math.floor(limit))); return { visits: clone(state.visits.filter(v=>v.storeId===storeId).slice(0, lim)) }; },
   purchase: async (body: { gameId: string; storeId: string; items: { productId: string; quantity: number; unitCost?: string }[]; supplier?: string }, idempotencyKey?: string) => {
     ensureStoreInGame(body.storeId, body.gameId);
     if (idempotencyKey && state.seenIdempotency[idempotencyKey]) { const cached = clone(state.seenIdempotency[idempotencyKey]); if (cached && typeof cached === "object") { cached.idempotent = true; if (cached.result && typeof cached.result === "object") cached.result.idempotent = true; } return cached; }
@@ -416,15 +416,16 @@ export const demoApi = {
     const requested = Math.max(1, Math.floor(body.quantity)); const canSell = Math.min(requested, inv.quantity);
     if (canSell <= 0) {
       const unmetOp = pushOp({ type:"UNMET_DEMAND", amount:"0", balanceBefore: state.game.balance, balanceAfter: state.game.balance, description:`Неудовлетворённый спрос: ${inv.product.name} x${requested}`, gameDay: state.game.currentDay, store:{id:body.storeId,name:storeById(body.storeId).name} } as any);
-      if (body.customerVisitId) { const v = state.visits.find(x=>x.id===body.customerVisitId); if (v) { v.status="LEFT_UNMET" as any; v.unmetQty=requested; v.servedQty=0; v.note = `${v.customer.name} ушёл: ${inv.product.name} нет в наличии`; } }
+      if (body.customerVisitId) { const v = state.visits.find(x=>x.id===body.customerVisitId); if (v) { v.status="LEFT_UNMET" as any; v.unmetQty=requested; v.servedQty=0; v.unmetOperationId = unmetOp.id; v.note = `${v.customer.name} ушёл: ${inv.product.name} нет в наличии`; } }
       const res = { sale:null, operation: clone(unmetOp), unmetDemand:{ productId: inv.productId, requestedQty: requested, unmetQty: requested, servedQty:0 }, balanceBefore: state.game.balance, balanceAfter: state.game.balance, idempotent:false }; if (idempotencyKey) state.seenIdempotency[idempotencyKey] = res; save(); return res;
     }
     const unitPrice = BigInt(inv.product.sellingPrice); const unitCost = BigInt(inv.averageCost || inv.product.purchasePrice); const total = unitPrice * BigInt(canSell); const cogs = unitCost * BigInt(canSell);
     const before = state.game.balance; inv.quantity -= canSell; state.game.balance = String(BigInt(before) + total);
     const op = pushOp({ type:"SALE", amount:String(total), balanceBefore: before, balanceAfter: state.game.balance, description:`Продажа: ${inv.product.name} x${canSell}`, gameDay: state.game.currentDay, store:{id:body.storeId,name:storeById(body.storeId).name}, cogsAmount: String(cogs) } as any);
-    if (body.customerVisitId) { const v = state.visits.find(x=>x.id===body.customerVisitId); if (v) { v.status = (canSell < requested ? "PARTIALLY_SERVED" : "SERVED") as any; v.servedQty=canSell; v.unmetQty=Math.max(0, requested-canSell); v.note = `${v.customer.name} ${canSell < requested ? "купил частично" : "купил"} ${inv.product.name} x${canSell}`; } }
+    let unmetOpId: string | undefined;
     const unmetQty = Math.max(0, requested - canSell);
-    if (unmetQty > 0) pushOp({ type:"UNMET_DEMAND", amount:"0", balanceBefore: state.game.balance, balanceAfter: state.game.balance, description:`Неудовлетворённый спрос: ${inv.product.name} x${unmetQty}`, gameDay: state.game.currentDay, store:{id:body.storeId,name:storeById(body.storeId).name} } as any);
+    if (unmetQty > 0) { const unmetOp = pushOp({ type:"UNMET_DEMAND", amount:"0", balanceBefore: state.game.balance, balanceAfter: state.game.balance, description:`Неудовлетворённый спрос: ${inv.product.name} x${unmetQty}`, gameDay: state.game.currentDay, store:{id:body.storeId,name:storeById(body.storeId).name} } as any); unmetOpId = unmetOp.id; }
+    if (body.customerVisitId) { const v = state.visits.find(x=>x.id===body.customerVisitId); if (v) { v.status = (canSell < requested ? "PARTIALLY_SERVED" : "SERVED") as any; v.servedQty=canSell; v.unmetQty=Math.max(0, requested-canSell); v.operationId = op.id; v.saleId = op.id; if (unmetOpId) v.unmetOperationId = unmetOpId; v.note = `${v.customer.name} ${canSell < requested ? "купил частично" : "купил"} ${inv.product.name} x${canSell}`; } }
     runAutoForProduct(body.storeId, body.productId);
     const res = { sale:{ items:[{ quantity: canSell }], totalAmount:String(total) }, operation: clone(op), unmetDemand: unmetQty>0 ? { productId: inv.productId, requestedQty: requested, unmetQty, servedQty: canSell } : null, balanceBefore: before, balanceAfter: state.game.balance, idempotent:false }; if (idempotencyKey) state.seenIdempotency[idempotencyKey] = res; save(); return res;
   },
